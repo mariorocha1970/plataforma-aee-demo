@@ -287,6 +287,13 @@ td small { display: block; margin-top: 5px; color: #7c8983; font-size: 9px; }
 .narrative-guidance { display: grid; grid-template-columns: auto 1fr; gap: 15px; margin: 0 0 18px; border-left: 4px solid #6f927b; border-radius: 10px; padding: 15px 18px; background: #eef4ef; color: #506158; }
 .narrative-guidance strong { color: #315541; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }
 .narrative-guidance span { font-size: 10px; line-height: 1.55; }
+.homologated-upload { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 24px; padding: 22px; margin: 0 0 18px; border: 1px solid #b1c8b7; border-left: 5px solid var(--forest); border-radius: 14px; background: #edf5ef; }
+.homologated-upload > div { flex: 1 1 290px; }
+.homologated-upload h3 { margin: 3px 0 6px; }
+.homologated-upload p { margin: 0 0 4px; }
+.homologated-upload .homologated-upload-button { display: inline-flex; gap: 10px; align-items: center; justify-content: center; min-height: 48px; max-width: 100%; padding: 12px 18px; white-space: normal; text-align: left; }
+.homologated-upload-button svg { flex: none; }
+.homologated-upload-button:focus-visible { outline: 3px solid #275a43; outline-offset: 3px; }
 .narrative-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .narrative-grid article { display: flex; flex-direction: column; }
 .narrative-grid h3 { min-height: 0; }

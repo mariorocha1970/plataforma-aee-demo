@@ -10,7 +10,7 @@ import { extractHomologatedFields, type HomologatedReport } from "./homologated-
 import { SchoolPicker, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.07-v40.9";
+const APP_BUILD = "2026.12.07-v40.10";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -2141,6 +2141,7 @@ export default function Home() {
   const [interviewAnalyzing, setInterviewAnalyzing] = useState(false);
   const [report, setReport] = useState("");
   const [homologated, setHomologated] = useState<HomologatedReport | null>(null);
+  const homologatedInput = useRef<HTMLInputElement>(null);
   const [homologatedPreview, setHomologatedPreview] = useState<{ schoolCode: string; document: HomologatedReport } | null>(null);
   const [homologating, setHomologating] = useState(false);
   const [homologatedReadFailed, setHomologatedReadFailed] = useState(false);
@@ -5007,15 +5008,28 @@ export default function Home() {
               </details>)}
             </section>;
           }
-          const upload = <label> {homologated ? "Carregar novo relatório homologado" : "Carregar relatório final homologado"}
-            <input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-              onChange={uploadHomologated} disabled={!storageHydrated || !overviewSchool || overviewBusy || schoolSwitching || homologatedReadFailed} />
-          </label>;
+          const uploadDisabled = !storageHydrated || !overviewSchool || overviewBusy || schoolSwitching || homologatedReadFailed;
+          const upload = <section className="homologated-upload" aria-labelledby="homologated-upload-title">
+            <div>
+              <p className="eyebrow">Arquivo do relatório</p>
+              <h3 id="homologated-upload-title">{homologated ? "Substituir a versão homologada" : "Relatório final homologado"}</h3>
+              <p>Seleciona um Word (.docx) até 20 MB. Os 12 campos abrem em pré-visualização para uma única confirmação.</p>
+              {!overviewSchool && <p><strong>Primeiro, associa a escola na Visão Geral.</strong></p>}
+            </div>
+            <button type="button" className="button primary homologated-upload-button" disabled={uploadDisabled}
+              onClick={() => homologatedInput.current?.click()}>
+              <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/></svg>
+              {homologating ? "A ler o Word…" : homologated ? "Carregar novo relatório homologado" : "Carregar relatório final homologado"}
+            </button>
+            <input ref={homologatedInput} type="file" hidden accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              onChange={uploadHomologated} disabled={uploadDisabled} />
+          </section>;
           if (homologated) return <section className="view">
             <div className="page-heading"><div><p className="eyebrow">Versão final · só de leitura</p><h2>Relatório final homologado</h2>
               <p>{homologated.name} · Carregado em {new Date(homologated.importedAt).toLocaleString("pt-PT")}. O Word original fica guardado neste navegador.</p></div>
-              <div className="action-row"><button className="button secondary" onClick={downloadReport}>Descarregar Word homologado</button>{upload}</div>
+              <div className="action-row"><button className="button secondary" onClick={downloadReport}>Descarregar Word homologado</button></div>
             </div>
+            {upload}
             {exportStatus && <div className="export-status" role="status">{exportStatus}</div>}
             <p>Para atualizar o relatório, carrega outro Word homologado. Antes de substituir, a plataforma verifica a escola e lê novamente os campos e os quadros.</p>
             {homologated.conclusions.map(item => <details className="narrative-guidance" key={item.domain}><summary>{item.domain} · {item.rating}</summary>
@@ -5030,7 +5044,7 @@ export default function Home() {
           return <section className="view">
           <div className="page-heading"><div><p className="eyebrow">Agente 7 · Redação avaliativa</p><h2>Projeto de relatório AEE</h2><p>Escola da Visão Geral: <strong>{overviewSchool?.name || "por associar"}</strong>. Reveja as menções e os juízos antes de exportar. O aprimoramento por IA é opcional.</p></div><div className="action-row"><button className="button secondary" disabled={aiReportWriting} onClick={generateReport}>Gerar minuta local · sem API</button><button className="button primary" disabled={aiReportWriting} onClick={improveReportWithAi}>{aiReportWriting ? "A processar…" : "Aprimorar com IA · 1 chamada"}</button><button className="button secondary" disabled={!report || aiReportWriting} onClick={downloadReport}>Descarregar Word · modelo IGEC</button><button className="button secondary" disabled={!report} onClick={downloadReportText}>Guardar texto (.txt)</button></div></div>
           {exportStatus && <div className="export-status" role="status">{exportStatus}</div>}
-          <div className="narrative-guidance">{upload}<p>O Word abre numa pré-visualização para confirmação conjunta dos 12 campos. Associa primeiro a escola na Visão Geral.</p></div>
+          {upload}
           <fieldset disabled={!storageHydrated || reportLocked} style={{ border: 0, padding: 0, minWidth: 0 }}>
           {report.trim() && Object.keys(fieldRevisions).length > 0 && <div className="narrative-guidance">
             <label><input type="checkbox" checked={includeAcceptedAiFields} disabled={aiReportWriting}

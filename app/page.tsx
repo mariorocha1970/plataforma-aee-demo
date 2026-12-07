@@ -1,15 +1,15 @@
 "use client";
 
-import { ChangeEvent, useEffect, useMemo, useState } from "react";
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { normalizeAcronyms } from "./text-normalization";
 import { reportEvidencePacket } from "./report-evidence-packet";
 import { normalizeReportTypography, reviewReport, reportStructureIssues } from "./report-review";
 import { ReportFieldEditor } from "./report-field-editor";
-import { readFieldRevisions, type FieldRevisions } from "./report-field-revision";
+import { preserveProtectedReportFields, protectedReportFields, readFieldRevisions, type FieldRevisions } from "./report-field-revision";
 import { SchoolPicker, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.07-v40.6";
+const APP_BUILD = "2026.12.07-v40.7";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -2140,6 +2140,7 @@ export default function Home() {
   const [interviewAnalyzing, setInterviewAnalyzing] = useState(false);
   const [report, setReport] = useState("");
   const [fieldRevisions, setFieldRevisions] = useState<FieldRevisions>({});
+  const [includeAcceptedAiFields, setIncludeAcceptedAiFields] = useState(false);
   const [exportMetadata, setExportMetadata] = useState<Record<string, string>>({});
   const [metadataSchool, setMetadataSchool] = useState("");
   function updateReportMetadata(key: string, value: string) {
@@ -2185,6 +2186,11 @@ export default function Home() {
   const [storageHydrated, setStorageHydrated] = useState(false);
   const [schoolCatalog, setSchoolCatalog] = useState<CatalogSchool[]>([]);
   const [overviewSchoolCode, setOverviewSchoolCode] = useState("");
+  const aiReportContext = useRef({ overviewSchoolCode, report });
+  useEffect(() => {
+    aiReportContext.current = { overviewSchoolCode, report };
+    setIncludeAcceptedAiFields(false);
+  }, [overviewSchoolCode, report]);
   const reportMetadata = metadataSchool === overviewSchoolCode ? exportMetadata : {};
   const [simplifiedSchoolCode, setSimplifiedSchoolCode] = useState("");
   const [schoolSwitching, setSchoolSwitching] = useState(false);
@@ -3790,6 +3796,18 @@ export default function Home() {
       setExportStatus("Na Visão Geral, selecione a escola e associe primeiro o processo ativo ao código correto.");
       return;
     }
+    let protectedFields: Record<string, string>;
+    try {
+      protectedFields = protectedReportFields(report, fieldRevisions, includeAcceptedAiFields);
+    } catch (error) {
+      setExportStatus(error instanceof Error ? error.message : "Não foi possível verificar os campos protegidos.");
+      return;
+    }
+    const protectedSections = Object.keys(protectedFields);
+    if (protectedSections.length === fields.length) {
+      setExportStatus("Todos os campos estão protegidos. Nenhuma chamada foi efetuada. Para os reescrever, assinala a opção de inclusão expressa.");
+      return;
+    }
     const completedNarratives = preserveReviewedNarratives(evidence, narratives, indicatorApplicability);
     const comparisons = academicComparisonsFromMatrixTreatments(evidence, statisticalTreatments, statisticalRecords);
     const academicRecords = evidence.filter((record) => record.fieldId === "res-acad" && record.validated);
@@ -3835,7 +3853,10 @@ export default function Home() {
     const omitted = usable.reduce((sum, item) => sum + item.omitted, 0);
     const abbreviated = usable.reduce((sum, item) => sum + item.abbreviated, 0);
     const notice = omitted || abbreviated ? ` O pedido inclui as triangulações e uma seleção por campo (${omitted} extratos de fora do pedido, ${abbreviated} abreviados). A Matriz mantém-se intacta.` : "";
-    if (!window.confirm(`Esta operação faz 1 chamada à API para aprimorar o relatório.${notice} Pretende continuar?`)) return;
+    const protectionNotice = protectedSections.length ? ` O texto dos campos protegidos (${protectedSections.join(", ")}) será mantido.`
+      : includeAcceptedAiFields && Object.keys(fieldRevisions).length ? " Os campos com revisão aceite também poderão ser reescritos." : "";
+    if (!window.confirm(`Esta operação faz 1 chamada à API para aprimorar o relatório.${protectionNotice}${notice} Pretende continuar?`)) return;
+    setIncludeAcceptedAiFields(false);
     setAiReportWriting(true);
     setExportStatus(academicOutdated || academicComparisonsMissing
       ? "5.4.1 foi sincronizado com as evidências validadas. Aprimoramento do relatório por IA em curso · 1 chamada…"
@@ -3854,16 +3875,23 @@ export default function Home() {
       const academicFallback = structuredAcademicNarrative(comparisons, completedNarratives["res-acad"] || "");
       // Só recorrer à composição local quando a narrativa da IA não
       // cobre os níveis comparáveis ou volta a apresentar valores absolutos.
-      const improved = normalizeReportTypography(normalizeAcronyms(ensureAcademicScopeCoverage(sanitized, comparisons, academicFallback)));
+      const improved = preserveProtectedReportFields(
+        normalizeReportTypography(normalizeAcronyms(ensureAcademicScopeCoverage(sanitized, comparisons, academicFallback))),
+        protectedFields,
+      );
       if (!improved) throw new Error("A IA não devolveu um relatório utilizável.");
       const problems = reportStructureIssues(improved);
       if (problems.length) throw new Error(problems.join(" "));
+      if (aiReportContext.current.overviewSchoolCode !== overviewSchoolCode || aiReportContext.current.report !== report) {
+        setExportStatus("A escola ou a minuta mudou durante o aprimoramento. A resposta não foi aplicada.");
+        return;
+      }
       setReport(improved);
       setChangesPending(true);
       setBackupStatus("");
-      setExportStatus(`Relatório aprimorado numa chamada.${notice} A validação humana continua obrigatória.`);
+      setExportStatus(`Relatório aprimorado numa chamada.${protectionNotice && protectedSections.length ? protectionNotice : ""}${notice} A validação humana continua obrigatória.`);
     } catch (error) {
-      if (!report.trim()) setReport(normalizeAcronyms(localDraft));
+      if (!report.trim() && aiReportContext.current.overviewSchoolCode === overviewSchoolCode && aiReportContext.current.report === report) setReport(normalizeAcronyms(localDraft));
       setExportStatus(`${error instanceof Error ? error.message : "Não foi possível aprimorar o relatório."} A minuta local foi preservada e não houve repetição automática paga.`);
     } finally {
       setAiReportWriting(false);
@@ -4853,6 +4881,11 @@ export default function Home() {
           return <section className="view">
           <div className="page-heading"><div><p className="eyebrow">Agente 7 · Redação avaliativa</p><h2>Projeto de relatório AEE</h2><p>Escola da Visão Geral: <strong>{overviewSchool?.name || "por associar"}</strong>. Reveja as menções e os juízos antes de exportar. O aprimoramento por IA é opcional.</p></div><div className="action-row"><button className="button secondary" disabled={aiReportWriting} onClick={generateReport}>Gerar minuta local · sem API</button><button className="button primary" disabled={aiReportWriting} onClick={improveReportWithAi}>{aiReportWriting ? "A processar…" : "Aprimorar com IA · 1 chamada"}</button><button className="button secondary" disabled={!report || aiReportWriting} onClick={downloadReport}>Descarregar Word · modelo IGEC</button><button className="button secondary" disabled={!report} onClick={downloadReportText}>Guardar texto (.txt)</button></div></div>
           {exportStatus && <div className="export-status" role="status">{exportStatus}</div>}
+          {report.trim() && Object.keys(fieldRevisions).length > 0 && <div className="narrative-guidance">
+            <label><input type="checkbox" checked={includeAcceptedAiFields} disabled={aiReportWriting}
+              onChange={event => setIncludeAcceptedAiFields(event.target.checked)} /> Incluir os campos com revisão aceite no próximo aprimoramento com IA</label>
+            <p>Por defeito, «Aprimorar com IA» mantém o texto atual desses campos: {Object.keys(fieldRevisions).sort().join(", ")}.</p>
+          </div>}
           <details className="narrative-guidance"><summary>Dados para o Word: introdução, constituição e anexos</summary>
             <p>Preencha apenas dados confirmados. Estes campos de exportação são temporários e não entram na cópia de segurança.</p>
             <div className="analysis-grid">

@@ -31,6 +31,28 @@ export function reportField(report: string, section: string) {
   return { start, end, text, bodyStart, bodyEnd: bodyStart + text.length };
 }
 
+export function protectedReportFields(report: string, revisions: FieldRevisions, includeAccepted = false) {
+  if (includeAccepted || !report.trim()) return {};
+  const protectedFields: Record<string, string> = {};
+  for (const section of Object.keys(readFieldRevisions(revisions))) {
+    const field = reportField(report, section);
+    if (!field?.text) throw new Error(`${section}: não foi possível identificar o texto protegido na minuta. Confirma o título e a numeração antes de aprimorar.`);
+    // Keep the current wording, including any direct edits after acceptance.
+    protectedFields[section] = field.text;
+  }
+  return protectedFields;
+}
+
+export function preserveProtectedReportFields(candidate: string, protectedFields: Record<string, string>) {
+  let result = candidate;
+  for (const [section, text] of Object.entries(protectedFields)) {
+    const target = reportField(result, section);
+    if (!target?.text) throw new Error(`${section}: a resposta da IA não permite preservar o campo protegido. A minuta existente não foi alterada.`);
+    result = result.slice(0, target.bodyStart) + text + result.slice(target.bodyEnd);
+  }
+  return result;
+}
+
 export function reviseReportField(report: string, section: string, expected: string, input: string, restore = false) {
   const current = reportField(report, section);
   if (!current || current.text !== expected) throw new Error("O texto atual mudou. Reabra a revisão para não sobrescrever alterações.");

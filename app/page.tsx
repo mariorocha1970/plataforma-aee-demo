@@ -3,10 +3,11 @@
 import { ChangeEvent, useEffect, useMemo, useState } from "react";
 import { normalizeAcronyms } from "./text-normalization";
 import { reportEvidencePacket } from "./report-evidence-packet";
+import { normalizeReportTypography, reviewReport, reportStructureIssues } from "./report-review";
 import { SchoolPicker, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.07-v40.4";
+const APP_BUILD = "2026.12.07-v40.5";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -2136,6 +2137,12 @@ export default function Home() {
   const [interviewAnalysisStatus, setInterviewAnalysisStatus] = useState("");
   const [interviewAnalyzing, setInterviewAnalyzing] = useState(false);
   const [report, setReport] = useState("");
+  const [exportMetadata, setExportMetadata] = useState<Record<string, string>>({});
+  const [metadataSchool, setMetadataSchool] = useState("");
+  function updateReportMetadata(key: string, value: string) {
+    setMetadataSchool(overviewSchoolCode);
+    setExportMetadata({ ...reportMetadata, [key]: value });
+  }
   const [narratives, setNarratives] = useState<Record<string, string>>({});
   const [triangulationRevisions, setTriangulationRevisions] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState(false);
@@ -2175,6 +2182,7 @@ export default function Home() {
   const [storageHydrated, setStorageHydrated] = useState(false);
   const [schoolCatalog, setSchoolCatalog] = useState<CatalogSchool[]>([]);
   const [overviewSchoolCode, setOverviewSchoolCode] = useState("");
+  const reportMetadata = metadataSchool === overviewSchoolCode ? exportMetadata : {};
   const [simplifiedSchoolCode, setSimplifiedSchoolCode] = useState("");
   const [schoolSwitching, setSchoolSwitching] = useState(false);
   const overviewSchool = useMemo(() => schoolCatalog.find((item) => item.code === overviewSchoolCode) || null, [schoolCatalog, overviewSchoolCode]);
@@ -3838,14 +3846,16 @@ export default function Home() {
       const academicFallback = structuredAcademicNarrative(comparisons, completedNarratives["res-acad"] || "");
       // Só recorrer à composição local quando a narrativa da IA não
       // cobre os níveis comparáveis ou volta a apresentar valores absolutos.
-      const improved = normalizeAcronyms(ensureAcademicScopeCoverage(sanitized, comparisons, academicFallback));
+      const improved = normalizeReportTypography(normalizeAcronyms(ensureAcademicScopeCoverage(sanitized, comparisons, academicFallback)));
       if (!improved) throw new Error("A IA não devolveu um relatório utilizável.");
+      const problems = reportStructureIssues(improved);
+      if (problems.length) throw new Error(problems.join(" "));
       setReport(improved);
       setChangesPending(true);
       setBackupStatus("");
       setExportStatus(`Relatório aprimorado numa chamada.${notice} A validação humana continua obrigatória.`);
     } catch (error) {
-      setReport(normalizeAcronyms(localDraft));
+      if (!report.trim()) setReport(normalizeAcronyms(localDraft));
       setExportStatus(`${error instanceof Error ? error.message : "Não foi possível aprimorar o relatório."} A minuta local foi preservada e não houve repetição automática paga.`);
     } finally {
       setAiReportWriting(false);
@@ -3882,7 +3892,8 @@ export default function Home() {
     try {
       const response = await fetch("/api/export-aee-report", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ school: overviewSchool.name, county: overviewSchool.county, report, conclusions }),
+        body: JSON.stringify({ school: overviewSchool.name, county: overviewSchool.county, report, conclusions,
+          metadata: { ...reportMetadata, intercalary: reportMetadata.intercalaryReason ? reportMetadata.intercalary : "" }, questionnaireReport }),
       });
       if (!response.ok) throw new Error(await response.text());
       const url = URL.createObjectURL(await response.blob());
@@ -4829,14 +4840,36 @@ export default function Home() {
           </div>
         </section>}
 
-        {view === "relatorio" && <section className="view">
+        {view === "relatorio" && (() => {
+          const review = report ? reviewReport(report, fields.map(({ section, domain, id }) => ({ section, domain, fieldId: id })), evidence, conclusions) : null;
+          return <section className="view">
           <div className="page-heading"><div><p className="eyebrow">Agente 7 · Redação avaliativa</p><h2>Projeto de relatório AEE</h2><p>Escola da Visão Geral: <strong>{overviewSchool?.name || "por associar"}</strong>. Reveja as menções e os juízos antes de exportar. O aprimoramento por IA é opcional.</p></div><div className="action-row"><button className="button secondary" disabled={aiReportWriting} onClick={generateReport}>Gerar minuta local · sem API</button><button className="button primary" disabled={aiReportWriting} onClick={improveReportWithAi}>{aiReportWriting ? "A processar…" : "Aprimorar com IA · 1 chamada"}</button><button className="button secondary" disabled={!report || aiReportWriting} onClick={downloadReport}>Descarregar Word · modelo IGEC</button><button className="button secondary" disabled={!report} onClick={downloadReportText}>Guardar texto (.txt)</button></div></div>
           {exportStatus && <div className="export-status" role="status">{exportStatus}</div>}
+          <details className="narrative-guidance"><summary>Dados para o Word: introdução, constituição e anexos</summary>
+            <p>Preencha apenas dados confirmados. Estes campos de exportação são temporários e não entram na cópia de segurança.</p>
+            <div className="analysis-grid">
+              {([["schools", "Constituição · uma linha por estabelecimento: Nome | níveis/ciclos"],
+                ["visited", "Estabelecimentos visitados"], ["observed", "Estabelecimentos onde houve observação"],
+                ["methods", "Metodologia da visita · dados, datas e grupos inquiridos"],
+                ["characterization", "Anexo de caracterização · dados verificados"],
+                ["infoEscolas", "Anexo · ligação oficial InfoEscolas"]] as const).map(([key, label]) =>
+                <label key={key}>{label}<textarea rows={2} value={reportMetadata[key] || ""} onChange={event => updateReportMetadata(key, event.target.value)}/></label>)}
+            </div>
+            <p>O relatório de questionários, quando preenchido na plataforma, é incluído nos anexos.</p>
+            <label>Avaliação intercalar · decisão da equipa<select value={reportMetadata.intercalaryReason || ""} onChange={event => updateReportMetadata("intercalaryReason", event.target.value)}>
+              <option value="">Não incluir proposta</option><option value="deterioração">Deterioração do serviço educativo</option><option value="resultados insuficientes">Resultados insuficientes</option>
+            </select></label>
+            {reportMetadata.intercalaryReason && <label>Proposta · indique os domínios em causa, sem data para a avaliação<textarea rows={2} value={reportMetadata.intercalary || ""} onChange={event => updateReportMetadata("intercalary", event.target.value)}/></label>}
+          </details>
           <div className="report-layout">
-            <aside><strong>Controlo de qualidade</strong><ul><li>Estrutura 5.1–5.4 preservada</li><li>Texto contínuo em cada campo</li><li>Interpretação revista na triangulação preservada</li><li>Sem nomes de documentos ou páginas no corpo</li><li>Distinção entre prática, resultado e impacto</li><li>Validação humana obrigatória</li></ul></aside>
+            <aside><strong>Controlo de qualidade</strong>{review && <>
+              {(review.structure.length + review.checks.length) > 0
+                ? <ul>{[...review.structure, ...review.checks].map(issue => <li key={issue}>{issue}</li>)}</ul>
+                : <p>A verificação automática não encontrou alertas.</p>}
+              </>}<p>A equipa confirma a correspondência entre evidências, juízos e classificações.</p></aside>
             <textarea value={report} onChange={(event) => setReport(event.target.value)} placeholder="Selecione “Gerar minuta” para produzir um texto organizado a partir das evidências atuais." aria-label="Minuta do relatório" />
           </div>
-        </section>}
+        </section>; })()}
 
         {view === "simplificados" && (() => {
           const content = simplifiedReports[simplifiedAudience];

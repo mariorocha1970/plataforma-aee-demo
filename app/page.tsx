@@ -2,10 +2,11 @@
 
 import { ChangeEvent, useEffect, useMemo, useState } from "react";
 import { normalizeAcronyms } from "./text-normalization";
+import { reportEvidencePacket } from "./report-evidence-packet";
 import { SchoolPicker, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.07-v40.3";
+const APP_BUILD = "2026.12.07-v40.4";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -1654,26 +1655,18 @@ function structuredAcademicNarrative(comparisons: string[], _qualitative = "") {
   const secondary = select("4", false) || entries.find((item) => item.scope === "4");
   const professional = select("5", false) || entries.find((item) => item.scope === "5");
   const paragraphs: string[] = [];
-  if (generalBasic.length === 3) {
-    const years = generalBasic[0].rows.map((row) => row.period);
-    paragraphs.push(`No triénio de ${years[0] || "2021/22"} a ${years.at(-1) || "2023/24"}, as taxas de conclusão no tempo esperado mantêm-se acima das referências nacionais contextualizadas nos três ciclos do ensino básico. O 1.º e o 2.º ciclos apresentam resultados consistentemente favoráveis e estáveis, enquanto o 3.º ciclo reforça a vantagem comparativa nos dois anos mais recentes. Estes resultados evidenciam percursos escolares globalmente bem-sucedidos.`);
-  } else if (generalBasic.length) {
-    const favourable = generalBasic.filter((item) => item.rows.every((row) => row.school > row.national)).map((item) => item.label);
-    paragraphs.push(`No ensino básico, as taxas de conclusão no tempo esperado apresentam uma evolução globalmente favorável nos ciclos com informação comparável.${favourable.length ? ` Em ${favourable.join(", ")}, mantêm-se acima das respetivas referências nacionais ao longo do triénio.` : ""}`);
-  }
-  if (secondary) {
-    const allAbove = secondary.rows.every((row) => row.school > row.national);
-    const oscillates = Math.max(...secondary.rows.map((row) => row.school)) - Math.min(...secondary.rows.map((row) => row.school)) >= 5;
-    paragraphs.push(`Nos cursos científico-humanísticos, a conclusão no tempo esperado ${allAbove ? "mantém-se acima da referência nacional ao longo do triénio" : "apresenta um posicionamento variável face à referência nacional"}${oscillates ? ", apesar de oscilações anuais" : ""}, registando no último ano a situação comparativa mais favorável do período.`);
-  }
-  if (professional) {
-    const latestBelow = professional.latest.school < professional.latest.national;
-    const earlierAbove = professional.rows.slice(0, -1).filter((row) => row.school > row.national).length;
-    paragraphs.push(`No ensino profissional, a conclusão no tempo esperado apresenta uma evolução menos favorável no último ano do triénio${latestBelow ? ", situando-se abaixo da referência nacional" : ""}${earlierAbove ? `, depois de ${earlierAbove === 2 ? "dois anos consecutivos" : "um ano"} acima desse valor` : ""}. A análise dos percursos e das situações de atraso na conclusão constitui uma dimensão relevante para consolidar o sucesso nesta oferta formativa.`);
-  }
+  const relative = (item: typeof entries[number]) => {
+    const position = (row: typeof item.latest) => row.school > row.national ? "acima da" : row.school < row.national ? "abaixo da" : "em linha com a";
+    const latest = position(item.latest);
+    return item.rows.length > 1 && item.rows.every(row => position(row) === latest)
+      ? `mantém-se ${latest} referência nacional nos anos comparáveis`
+      : `situa-se ${latest} referência nacional no último ano com dados comparáveis`;
+  };
+  if (generalBasic.length) paragraphs.push(generalBasic.map(item => `No ${item.scope}.º ciclo, a conclusão no tempo esperado ${relative(item)}.`).join(" "));
+  if (secondary) paragraphs.push(`Nos cursos científico-humanísticos, a conclusão no tempo esperado ${relative(secondary)}.`);
+  if (professional) paragraphs.push(`No ensino profissional, a conclusão no tempo esperado ${relative(professional)}.`);
   if (equityBasic.length) {
-    const allFavourable = equityBasic.every((item) => item.rows.every((row) => row.school > row.national));
-    paragraphs.push(`Os resultados dos alunos beneficiários da ação social escolar (ASE) evidenciam indicadores favoráveis de equidade no ensino básico.${allFavourable ? " Nos três ciclos, as taxas de conclusão no tempo esperado superam as respetivas referências nacionais ao longo do triénio." : " A evolução comparada, embora diferenciada entre ciclos, sustenta uma apreciação globalmente positiva."} Importa aprofundar a análise das assimetrias internas e dos percursos dos alunos abrangidos por medidas de suporte à aprendizagem e à inclusão.`);
+    paragraphs.push(`Entre os alunos beneficiários da ação social escolar (ASE), ${equityBasic.map(item => `a conclusão no ${item.scope}.º ciclo ${relative(item)}`).join("; ")}.`);
   }
   return paragraphs.join("\n\n");
 }
@@ -1710,7 +1703,9 @@ function ensureAcademicScopeCoverage(report: string, comparisons: string[], fall
   const match = expression.exec(report);
   if (!match) return report;
   const present = academicScopesPresent(match[2]);
-  if ([...expected].every((scope) => present.has(scope))) return report;
+  if (match[2].trim() && !/\d\s*%|\bp\s*\.\s*p\s*\.|pontos percentuais/iu.test(match[2]) &&
+    [...expected].every((scope) => present.has(scope))) return report;
+  if (!fallback.trim()) return report;
   return report.replace(expression, `${match[1]}\n${fallback.trim()}\n`);
 }
 
@@ -3795,23 +3790,36 @@ export default function Home() {
     }
     const rawLocalDraft = report.trim() || buildReport(evidence, completedNarratives, indicatorApplicability);
     const localDraft = replaceAcademicSectionInReport(rawLocalDraft, structuredAcademicNarrative(comparisons, completedNarratives["res-acad"] || ""));
-    const usable = fields.filter((field) => completedNarratives[field.id]?.trim()).map((field) => ({
-      section: field.section, domain: field.domain, name: field.name, narrative: completedNarratives[field.id].trim(),
-      diagnostic: fieldDiagnostic(field, evidence.filter((record) => record.fieldId === field.id && record.validated), indicatorApplicability),
-      evidence: evidence.filter((record) => record.fieldId === field.id && record.validated).map((record) => ({
-        claim: record.claim, source: record.source, sourceType: record.sourceType, status: record.status, strength: record.strength,
-      })),
-    }));
-    if (!usable.length) {
+    if (!fields.some(field => completedNarratives[field.id]?.trim())) {
       setExportStatus("Valide e reveja primeiro as narrativas da triangulação.");
       return;
     }
+    const usable = fields.map(field => {
+      const records = evidence.filter(record => record.fieldId === field.id && record.validated);
+      const { evidenceProfiles: _profiles, ...diagnostic } = fieldDiagnostic(field, records, indicatorApplicability);
+      return {
+        section: field.section, domain: field.domain, name: field.name,
+        narrative: (completedNarratives[field.id] || "").trim(),
+        diagnostic,
+        ...reportEvidencePacket(records),
+      };
+    });
     const domainJudgments = conclusions.map(({ domain, rating, rationale, evidenceSupport, ratingLocked, strengths, improvements }) => ({ domain, rating, rationale, evidenceSupport, ratingLocked, strengths, improvements }));
-    if (JSON.stringify({ usable, domainJudgments, localDraft }).length > 450_000) {
-      setExportStatus("O processo excede o limite de redação numa chamada. Sintetize evidências repetidas na Matriz; não foram excluídos dados automaticamente.");
+    const requestBody = JSON.stringify({
+      schoolName: overviewSchool.name,
+      domainJudgments,
+      narratives: usable,
+      localDraft: localDraft.split(/\r?\n/u).filter(line => /^\s*5\.[1-4]\b/u.test(line)).join("\n"),
+      mandatoryAcademicComparisons: comparisons,
+    });
+    if (requestBody.length > 450_000) {
+      setExportStatus("Mesmo após compactar as evidências, as narrativas e os juízos revistos excedem o limite de uma chamada. A Matriz e a minuta foram preservadas; não houve consumo de saldo.");
       return;
     }
-    if (!window.confirm("Esta operação utiliza IA e faz 1 chamada à API para aprimorar a redação integral do relatório. Pretende continuar?")) return;
+    const omitted = usable.reduce((sum, item) => sum + item.omitted, 0);
+    const abbreviated = usable.reduce((sum, item) => sum + item.abbreviated, 0);
+    const notice = omitted || abbreviated ? ` O pedido inclui as triangulações e uma seleção por campo (${omitted} extratos de fora do pedido, ${abbreviated} abreviados). A Matriz mantém-se intacta.` : "";
+    if (!window.confirm(`Esta operação faz 1 chamada à API para aprimorar o relatório.${notice} Pretende continuar?`)) return;
     setAiReportWriting(true);
     setExportStatus(academicOutdated || academicComparisonsMissing
       ? "5.4.1 foi sincronizado com as evidências validadas. Aprimoramento do relatório por IA em curso · 1 chamada…"
@@ -3820,34 +3828,22 @@ export default function Home() {
       const response = await fetch("/api/write-report", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          schoolName: overviewSchool.name,
-          domainJudgments,
-          narratives: usable,
-          localDraft,
-          mandatoryAcademicComparisons: comparisons,
-          academicEvidence: academicRecords.map((record) => ({
-            claim: record.claim.slice(0, 900),
-            sourceType: record.sourceType,
-            status: record.status,
-            strength: record.strength,
-            indicators: (record.indicatorIds ?? []).slice(0, 12),
-          })).slice(0, 120),
-        }),
+        body: requestBody,
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || payload?.ok === false) throw new Error(payload?.error || `O servidor devolveu o estado ${response.status}.`);
       const sanitized = sanitizeAcademicSectionInReport(String(payload?.report || "").trim());
+      const missing = fields.filter(field => !new RegExp(`^\\s*${field.section.replaceAll(".", "\\.")}\\.?\\s+\\S`, "mu").test(sanitized));
+      if (missing.length) throw new Error(`A IA não devolveu todos os campos: ${missing.map(field => field.section).join(", ")}.`);
       const academicFallback = structuredAcademicNarrative(comparisons, completedNarratives["res-acad"] || "");
-      // 5.4.1 é reconstruído a partir dos tratamentos efetivamente enviados
-      // para a Matriz. A IA aprimora o restante relatório, mas não pode omitir,
-      // reordenar ou substituir os níveis de ensino com dados comparáveis.
-      const improved = normalizeAcronyms(replaceAcademicSectionInReport(sanitized, academicFallback));
+      // Só recorrer à composição local quando a narrativa da IA não
+      // cobre os níveis comparáveis ou volta a apresentar valores absolutos.
+      const improved = normalizeAcronyms(ensureAcademicScopeCoverage(sanitized, comparisons, academicFallback));
       if (!improved) throw new Error("A IA não devolveu um relatório utilizável.");
       setReport(improved);
       setChangesPending(true);
       setBackupStatus("");
-      setExportStatus("Relatório aprimorado numa chamada. A validação humana continua obrigatória.");
+      setExportStatus(`Relatório aprimorado numa chamada.${notice} A validação humana continua obrigatória.`);
     } catch (error) {
       setReport(normalizeAcronyms(localDraft));
       setExportStatus(`${error instanceof Error ? error.message : "Não foi possível aprimorar o relatório."} A minuta local foi preservada e não houve repetição automática paga.`);

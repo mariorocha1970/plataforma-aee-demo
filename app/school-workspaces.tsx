@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 export type CatalogSchool = { code: string; name: string; county: string; aliases: string[] };
 type Area = "overview" | "simplified";
@@ -42,14 +42,61 @@ export function readSchoolWorkspace<T>(area: Area, code: string): Promise<T | un
 
 export async function writeSchoolWorkspace(area: Area, code: string, value: unknown) {
   await workspaceRequest(area, code, "readwrite", (store, key) => store.put(value, key));
+  window.dispatchEvent(new CustomEvent("aee-school-workspace-saved", { detail: area }));
 }
 
-export function SchoolPicker({ label, school, catalog, disabled, onOpen, onLink, onSave }: {
+export async function listSchoolsWithReports(area: Area): Promise<string[]> {
+  const codes: string[] = [];
+  const prefix = area + ":";
+  await workspaceRequest(area, "", "readonly", (store) => {
+    const request = store.openCursor(IDBKeyRange.bound(prefix, prefix + "\uffff", false, true));
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      if (workspaceHasReport(area, cursor.value)) codes.push(String(cursor.key).slice(prefix.length));
+      cursor.continue();
+    };
+    return request;
+  });
+  return codes;
+}
+
+export function workspaceHasReport(area: Area, data?: { report?: unknown; simplifiedReports?: Record<string, unknown> }) {
+  return area === "overview" ? typeof data?.report === "string" && Boolean(data.report.trim())
+    : Boolean(data?.simplifiedReports?.alunos || data?.simplifiedReports?.familias);
+}
+
+export function SchoolPicker({ area, label, school, catalog, disabled, onOpen, onLink, onSave }: {
+  area: Area;
   label: string; school: CatalogSchool | null; catalog: CatalogSchool[]; disabled: boolean;
   onOpen: (school: CatalogSchool) => void; onLink: (school: CatalogSchool) => void; onSave: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [choice, setChoice] = useState("");
+  const [savedCodes, setSavedCodes] = useState<string[]>([]);
+  const [savedQuery, setSavedQuery] = useState("");
+  const [searchSaved, setSearchSaved] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [historyStatus, setHistoryStatus] = useState("A carregar…");
+  useEffect(() => {
+    let active = true;
+    let revision = 0;
+    const refresh = (event?: Event) => {
+      if (event && (event as CustomEvent).detail !== area) return;
+      const request = ++revision;
+      listSchoolsWithReports(area).then((codes) => {
+        if (active && request === revision) { setSavedCodes(codes); setHistoryStatus(""); }
+      }).catch(() => { if (active && request === revision) setHistoryStatus("Não foi possível ler os relatórios guardados neste navegador."); });
+    };
+    refresh();
+    window.addEventListener("aee-school-workspace-saved", refresh);
+    return () => { active = false; window.removeEventListener("aee-school-workspace-saved", refresh); };
+  }, [area]);
+  const saved = useMemo(() => {
+    const codes = new Set(savedCodes);
+    return catalog.filter((item) => codes.has(item.code)).sort((a, b) => a.name.localeCompare(b.name, "pt-PT"));
+  }, [catalog, savedCodes]);
+  const visibleSaved = saved.filter((item) => schoolSearchKey(item.code + " " + item.name + " " + item.county).includes(schoolSearchKey(savedQuery)));
   const results = useMemo(() => {
     const key = schoolSearchKey(query);
     if (!key) return [];
@@ -60,7 +107,21 @@ export function SchoolPicker({ label, school, catalog, disabled, onOpen, onLink,
   const selected = results.find((item) => item.code === choice) || (results.length === 1 ? results[0] : undefined);
   return <section className="simplified-source-card" aria-label={label}>
     <h3>{label}</h3>
-    <p>{school ? <strong>{school.code} · {school.name}</strong> : "Nenhuma escola do catálogo aberta neste menu."}</p>
+    <p>Escola ativa: {school ? <strong>{school.code} · {school.name}</strong> : "trabalho atual sem código associado."}</p>
+    <div className="action-row">
+      <label>Escolas com {area === "overview" ? "relatório AEE" : "relatórios simplificados"} · {saved.length}
+        <select value={visibleSaved.some((item) => item.code === school?.code) ? school?.code : ""} disabled={disabled || !visibleSaved.length}
+          onChange={(event) => { const item = visibleSaved.find((school) => school.code === event.target.value); if (item) onOpen(item); }}>
+          <option value="">{historyStatus || (saved.length ? "Escolher escola guardada" : "Ainda não há relatórios guardados por escola")}</option>
+          {visibleSaved.map((item) => <option key={item.code} value={item.code}>{item.code} · {item.name}</option>)}
+        </select>
+      </label>
+      <button className="button secondary" type="button" disabled={!saved.length} aria-expanded={searchSaved} onClick={() => { setSearchSaved(!searchSaved); if (searchSaved) setSavedQuery(""); }}>Procurar nas guardadas</button>
+      {school && <button className="button secondary" disabled={disabled} onClick={onSave}>Guardar esta escola</button>}
+    </div>
+    {searchSaved && <label>Pesquisar escolas guardadas <input autoFocus value={savedQuery} onChange={(event) => setSavedQuery(event.target.value)} placeholder="Nome, código ou concelho" />{!visibleSaved.length && <small>Sem correspondências nas escolas guardadas.</small>}</label>}
+    <button className="button secondary" type="button" aria-expanded={catalogOpen} onClick={() => setCatalogOpen(!catalogOpen)}>Procurar no catálogo</button>
+    {catalogOpen && <>
     <div className="action-row">
       <label>Código ou nome <input value={query} onChange={(event) => { setQuery(event.target.value); setChoice(""); }} placeholder="Ex.: 150988" /></label>
       {results.length > 0 && <select aria-label={"Resultados — " + label} value={selected?.code || ""} onChange={(event) => setChoice(event.target.value)}>
@@ -68,9 +129,9 @@ export function SchoolPicker({ label, school, catalog, disabled, onOpen, onLink,
       </select>}
       <button className="button secondary" disabled={disabled || !selected} onClick={() => selected && onOpen(selected)}>Abrir escola</button>
       {!school && <button className="button secondary" disabled={disabled || !selected} onClick={() => selected && onLink(selected)}>Associar trabalho aberto</button>}
-      {school && <button className="button secondary" disabled={disabled} onClick={onSave}>Guardar esta escola</button>}
     </div>
     {query.trim() && !results.length && <small>{catalog.length ? "Sem correspondências." : "Catálogo indisponível ou ainda a carregar."}</small>}
     {results.length > 40 && <small>Refine a pesquisa para ver os restantes resultados.</small>}
+    </>}
   </section>;
 }

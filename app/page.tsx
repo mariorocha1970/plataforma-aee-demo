@@ -5,7 +5,7 @@ import { normalizeAcronyms } from "./text-normalization";
 import { SchoolPicker, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.07-v40.0";
+const APP_BUILD = "2026.12.07-v40.1";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -2315,6 +2315,23 @@ export default function Home() {
     return { simplifiedReportVersion: SIMPLIFIED_REPORT_VERSION, simplifiedReports, validatedReportName, validatedReportText, validatedReportConfirmed, validatedReportStructure, simplifiedQuestionnaireAnalysis };
   };
   const simplifiedSnapshot = () => ({ simplifiedReportVersion: SIMPLIFIED_REPORT_VERSION, simplifiedReports, validatedReportName, validatedReportText, validatedReportConfirmed, validatedReportStructure, validatedReportCover, simplifiedQuestionnaireAnalysis, simplifiedQuestionnaireFiles, simplifiedQuestionnaireText, simplifiedGraphs: simplifiedGraphs.map(({ preview: _preview, ...graph }) => graph) });
+  useEffect(() => {
+    if (!storageHydrated || !overviewSchoolCode || !report.trim()) return;
+    const snapshot = overviewSnapshot();
+    try {
+      localStorage.setItem(MAIN_STORAGE_KEY, JSON.stringify({ ...legacyReportSnapshot(), ...snapshot }));
+    } catch { setBackupStatus("Não foi possível atualizar a cópia do processo aberto neste navegador."); }
+    void writeSchoolWorkspace("overview", overviewSchoolCode, snapshot)
+      .catch(() => setBackupStatus("Não foi possível guardar o relatório por escola. Use «Guardar esta escola» para tentar novamente."));
+    // Gravar quando o relatório muda, sem gravar a cada alteração noutros campos.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storageHydrated, overviewSchoolCode, report]);
+  useEffect(() => {
+    if (!storageHydrated || !simplifiedSchoolCode || (!simplifiedReports.alunos && !simplifiedReports.familias)) return;
+    void writeSchoolWorkspace("simplified", simplifiedSchoolCode, simplifiedSnapshot())
+      .catch(() => setSimplifiedStatus("Não foi possível guardar os relatórios por escola. Use «Guardar esta escola» para tentar novamente."));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storageHydrated, simplifiedSchoolCode, simplifiedReports]);
   const overviewBusy = Boolean(updating || aiTriangulatingField || aiTriangulatingAll || aiReportWriting || aiConclusionsWriting || interviewAnalyzing || interviewQuestionsGenerating || aiSuggestingIndicators || preparedDocuments.some((document) => document.status === "A analisar"));
 
   function applyOverview(data: Partial<ReturnType<typeof overviewSnapshot>>, school: CatalogSchool) {
@@ -4376,7 +4393,7 @@ export default function Home() {
           <div>
             <p className="eyebrow">Processo de demonstração</p>
             <div className="process-title-row">
-              {view === "simplificados" ? <strong>{simplifiedSchool?.name || "Relatórios simplificados"}</strong> : <input className="process-name" value={overviewSchool?.name || schoolName} readOnly={Boolean(overviewSchool)} onChange={(event) => { setSchoolName(event.target.value); setChangesPending(true); }} aria-label="Nome da escola ou agrupamento" />}
+              {view === "simplificados" ? <strong>{simplifiedSchool?.name || "Relatórios simplificados"}</strong> : overviewSchool ? <strong>{overviewSchool.name}</strong> : <input className="process-name" value={schoolName} onChange={(event) => { setSchoolName(event.target.value); setChangesPending(true); }} aria-label="Nome da escola ou agrupamento" />}
               <span>· Avaliação externa</span>
             </div>
           </div>
@@ -4409,7 +4426,7 @@ export default function Home() {
         </div>}
 
         {view === "visao" && <section className="view">
-          <SchoolPicker label="Escola do processo AEE" school={overviewSchool} catalog={schoolCatalog} disabled={!storageHydrated || schoolSwitching || overviewBusy} onOpen={openOverviewSchool} onLink={(school) => openOverviewSchool(school, true)} onSave={saveLocal} />
+          <SchoolPicker area="overview" label="Escola do processo AEE" school={overviewSchool} catalog={schoolCatalog} disabled={!storageHydrated || schoolSwitching || overviewBusy} onOpen={openOverviewSchool} onLink={(school) => openOverviewSchool(school, true)} onSave={saveLocal} />
           <div className="hero-grid">
             <div className="hero-copy">
               <p className="eyebrow">Quadro de referência carregado</p>
@@ -4798,7 +4815,7 @@ export default function Home() {
           return <section className="view simplified-reports-view">
             <div className="page-heading"><div><p className="eyebrow">Agente 9 · Comunicação dos resultados</p><h2>Relatórios simplificados</h2><p>Produza, valide e exporte as versões destinadas aos alunos e às famílias. A exportação exige redação validada pelo motor institucional atual.</p></div><span className="badge">Motor {SIMPLIFIED_MOTOR_RELEASE}</span></div>
             <div className="narrative-guidance"><strong>Condição de utilização</strong><span>O documento carregado deve ser a versão final validada pela equipa. A IA simplifica a linguagem; não reabre a avaliação nem pode alterar o sentido dos juízos.</span></div>
-            <SchoolPicker label="Escola dos relatórios simplificados" school={simplifiedSchool} catalog={schoolCatalog} disabled={!storageHydrated || schoolSwitching || simplifiedWorking} onOpen={openSimplifiedSchool} onLink={(school) => openSimplifiedSchool(school, true)} onSave={saveSimplifiedSchool} />
+            <SchoolPicker area="simplified" label="Escola dos relatórios simplificados" school={simplifiedSchool} catalog={schoolCatalog} disabled={!storageHydrated || schoolSwitching || simplifiedWorking} onOpen={openSimplifiedSchool} onLink={(school) => openSimplifiedSchool(school, true)} onSave={saveSimplifiedSchool} />
             {simplifiedStatus && <p role="status">{simplifiedStatus}</p>}
             <section className="simplified-source-card">
               <div className="section-heading"><div><p className="eyebrow">1 · Fonte obrigatória</p><h3>Relatório técnico validado</h3><p>Formatos aceites: Word, PDF e texto. O conteúdo substitui qualquer minuta ainda existente na plataforma.</p></div><label className="button secondary file-button">Carregar relatório<input type="file" accept=".docx,.pdf,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" onChange={loadValidatedReport} hidden /></label></div>

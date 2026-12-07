@@ -2,9 +2,10 @@
 
 import { ChangeEvent, useEffect, useMemo, useState } from "react";
 import { normalizeAcronyms } from "./text-normalization";
+import { SchoolPicker, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.11.23-v38.4";
+const APP_BUILD = "2026.12.07-v40.0";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -2177,6 +2178,22 @@ export default function Home() {
   const [simplifiedStatus, setSimplifiedStatus] = useState("");
   const [simplifiedWorking, setSimplifiedWorking] = useState(false);
   const [storageHydrated, setStorageHydrated] = useState(false);
+  const [schoolCatalog, setSchoolCatalog] = useState<CatalogSchool[]>([]);
+  const [overviewSchoolCode, setOverviewSchoolCode] = useState("");
+  const [simplifiedSchoolCode, setSimplifiedSchoolCode] = useState("");
+  const [schoolSwitching, setSchoolSwitching] = useState(false);
+  const overviewSchool = useMemo(() => schoolCatalog.find((item) => item.code === overviewSchoolCode) || null, [schoolCatalog, overviewSchoolCode]);
+  const simplifiedSchool = useMemo(() => schoolCatalog.find((item) => item.code === simplifiedSchoolCode) || null, [schoolCatalog, simplifiedSchoolCode]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/catalogo-escolas.json").then((response) => {
+      if (!response.ok) throw new Error("Catálogo indisponível.");
+      return response.json();
+    }).then((items) => { if (active && Array.isArray(items)) setSchoolCatalog(items); })
+      .catch(() => { if (active) setBackupStatus("Não foi possível carregar o catálogo de escolas."); });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     const stored = window.localStorage.getItem(MAIN_STORAGE_KEY);
@@ -2187,6 +2204,7 @@ export default function Home() {
     const timer = window.setTimeout(() => {
       try {
         const data = JSON.parse(stored);
+        if (typeof data.overviewSchoolCode === "string") setOverviewSchoolCode(data.overviewSchoolCode);
         const generatedContentIsCurrent = data.analysisEngineVersion === ANALYSIS_ENGINE_VERSION;
         if (Array.isArray(data.evidence)) {
           const analysedSources = Object.keys(data.fileAnalysis ?? {});
@@ -2229,6 +2247,11 @@ export default function Home() {
         if (data.indicatorApplicability && typeof data.indicatorApplicability === "object") setIndicatorApplicability(data.indicatorApplicability);
         if (typeof data.lastUpdated === "string") setLastUpdated(data.lastUpdated);
         if (typeof data.schoolName === "string") setSchoolName(data.schoolName);
+        if (typeof data.interviewText === "string") setInterviewText(data.interviewText);
+        if (generatedContentIsCurrent && typeof data.changesPending === "boolean") setChangesPending(data.changesPending);
+        if (Array.isArray(data.privacyReviews)) setPrivacyReviews(data.privacyReviews);
+        if (Array.isArray(data.privacyConfirmed)) setPrivacyConfirmed(data.privacyConfirmed);
+        if (Array.isArray(data.preparedDocuments)) setPreparedDocuments(data.preparedDocuments);
       } catch {
         setBackupStatus("Não foi possível restaurar automaticamente os dados guardados. O original foi preservado; exporte uma cópia antes de continuar.");
       } finally {
@@ -2282,6 +2305,135 @@ export default function Home() {
   const validatedEvidenceCount = evidence.filter((record) => record.validated).length;
   const triangulationBatchCount = Math.max(1, Math.ceil(validatedEvidenceCount / 180));
 
+  const overviewSnapshot = () => ({ analysisEngineVersion: ANALYSIS_ENGINE_VERSION, overviewSchoolCode, schoolName, evidence, documentCandidates, statisticalRecords, statisticalTreatments, questionnaireComments, questionnaireReport, interviews, interviewCandidates, interviewQuestionDrafts, files, fileAnalysis, narratives, triangulationRevisions, report, conclusions, indicatorApplicability, lastUpdated, privacyReviews, privacyConfirmed, preparedDocuments, interviewText, changesPending });
+  const legacyReportSnapshot = () => {
+    if (simplifiedSchoolCode) {
+      const old = JSON.parse(localStorage.getItem(MAIN_STORAGE_KEY) || "{}");
+      const { simplifiedReportVersion, simplifiedReports, validatedReportName, validatedReportText, validatedReportConfirmed, validatedReportStructure, simplifiedQuestionnaireAnalysis } = old;
+      return { simplifiedReportVersion, simplifiedReports, validatedReportName, validatedReportText, validatedReportConfirmed, validatedReportStructure, simplifiedQuestionnaireAnalysis };
+    }
+    return { simplifiedReportVersion: SIMPLIFIED_REPORT_VERSION, simplifiedReports, validatedReportName, validatedReportText, validatedReportConfirmed, validatedReportStructure, simplifiedQuestionnaireAnalysis };
+  };
+  const simplifiedSnapshot = () => ({ simplifiedReportVersion: SIMPLIFIED_REPORT_VERSION, simplifiedReports, validatedReportName, validatedReportText, validatedReportConfirmed, validatedReportStructure, validatedReportCover, simplifiedQuestionnaireAnalysis, simplifiedQuestionnaireFiles, simplifiedQuestionnaireText, simplifiedGraphs: simplifiedGraphs.map(({ preview: _preview, ...graph }) => graph) });
+  const overviewBusy = Boolean(updating || aiTriangulatingField || aiTriangulatingAll || aiReportWriting || aiConclusionsWriting || interviewAnalyzing || interviewQuestionsGenerating || aiSuggestingIndicators || preparedDocuments.some((document) => document.status === "A analisar"));
+
+  function applyOverview(data: Partial<ReturnType<typeof overviewSnapshot>>, school: CatalogSchool) {
+    setOverviewSchoolCode(school.code);
+    setSchoolName(school.name);
+    setEvidence(data.evidence ?? []);
+    setDocumentCandidates(data.documentCandidates ?? []);
+    setStatisticalRecords(data.statisticalRecords ?? []);
+    setStatisticalTreatments(data.statisticalTreatments ?? []);
+    setQuestionnaireComments(data.questionnaireComments ?? []);
+    setQuestionnaireReport(data.questionnaireReport ?? "");
+    setInterviews(data.interviews ?? []);
+    setInterviewCandidates(data.interviewCandidates ?? []);
+    setInterviewQuestionDrafts(data.interviewQuestionDrafts ?? []);
+    setInterviewText(data.interviewText ?? "");
+    setFiles(data.files ?? []);
+    setFileAnalysis(data.fileAnalysis ?? {});
+    setPrivacyReviews(data.privacyReviews ?? []);
+    setPrivacyConfirmed(data.privacyConfirmed ?? []);
+    setPreparedDocuments(data.preparedDocuments ?? []);
+    setReport(data.report ?? "");
+    setNarratives(data.narratives ?? {});
+    setTriangulationRevisions(data.triangulationRevisions ?? {});
+    setConclusions(data.conclusions ?? []);
+    setIndicatorApplicability(data.indicatorApplicability ?? {});
+    setLastUpdated(data.lastUpdated ?? "");
+    setChangesPending(data.changesPending ?? false);
+    setSelectedCandidates([]);
+    setSelectedStatisticalIds([]);
+    setSelectedTreatmentIds([]);
+    setSelectedInterviewCandidates([]);
+    setIndicatorSuggestions([]);
+    setIndicatorDrafts({});
+    setFilterDomain("Todos");
+    setFilterStatus("Todos");
+  }
+
+  async function openOverviewSchool(school: CatalogSchool, link = false) {
+    if (!storageHydrated || schoolSwitching || overviewBusy || school.code === overviewSchoolCode) return;
+    setSchoolSwitching(true);
+    try {
+      const existing = await readSchoolWorkspace<ReturnType<typeof overviewSnapshot>>("overview", school.code);
+      if (link && existing) throw new Error("Já existe trabalho guardado neste código. Abra a escola sem substituir o que está guardado.");
+      const current = overviewSnapshot();
+      const sameName = schoolNameMatches(schoolName, school);
+      const associate = !overviewSchoolCode && !existing && (link || sameName);
+      if (associate && !window.confirm(`Associar o trabalho atual de «${schoolName}» a «${school.name}» (${school.code})?`)) return;
+      const demoOnly = schoolName === "Agrupamento do Vale" && !changesPending && !localStorage.getItem(MAIN_STORAGE_KEY);
+      if (!overviewSchoolCode && !associate && !demoOnly && (files.length || evidence.length || report || interviewText || interviews.length || statisticalRecords.length || documentCandidates.length)) {
+        throw new Error("Associe primeiro o processo atualmente aberto à escola correta ou exporte uma cópia e use «Novo processo» antes de mudar de escola.");
+      }
+      const next = { ...(associate ? current : existing ?? {}), overviewSchoolCode: school.code, schoolName: school.name, analysisEngineVersion: ANALYSIS_ENGINE_VERSION };
+      if (overviewSchoolCode) await writeSchoolWorkspace("overview", overviewSchoolCode, current);
+      await writeSchoolWorkspace("overview", school.code, next);
+      localStorage.setItem(MAIN_STORAGE_KEY, JSON.stringify({ ...legacyReportSnapshot(), ...next }));
+      applyOverview(next, school);
+      setBackupStatus(`Processo aberto: ${school.name}.`);
+    } catch (error) {
+      setBackupStatus(error instanceof Error ? error.message : "Não foi possível abrir a escola. O processo aberto foi mantido.");
+    } finally { setSchoolSwitching(false); }
+  }
+
+  function applySimplified(data: Partial<ReturnType<typeof simplifiedSnapshot>>, school: CatalogSchool) {
+    setSimplifiedSchoolCode(school.code);
+    setValidatedReportName(data.validatedReportName ?? "");
+    setValidatedReportText(data.validatedReportText ?? "");
+    setValidatedReportConfirmed(data.validatedReportConfirmed ?? false);
+    const structure = data.validatedReportStructure;
+    setValidatedReportStructure(structure?.metadata ? { ...structure, metadata: { ...structure.metadata, school: school.name } } : structure ?? null);
+    if (validatedReportCoverPreview) URL.revokeObjectURL(validatedReportCoverPreview);
+    setValidatedReportCover(data.validatedReportCover ?? null);
+    setValidatedReportCoverPreview(data.validatedReportCover ? URL.createObjectURL(data.validatedReportCover.file) : "");
+    simplifiedGraphs.forEach((graph) => URL.revokeObjectURL(graph.preview));
+    setSimplifiedGraphs((data.simplifiedGraphs ?? []).map((graph) => ({ ...graph, preview: URL.createObjectURL(graph.file) })));
+    setSimplifiedQuestionnaireFiles(data.simplifiedQuestionnaireFiles ?? []);
+    setSimplifiedQuestionnaireText(data.simplifiedQuestionnaireText ?? "");
+    setSimplifiedQuestionnaireAnalysis(data.simplifiedQuestionnaireAnalysis ?? { grupos: [] });
+    setSimplifiedReports(data.simplifiedReportVersion === SIMPLIFIED_REPORT_VERSION ? data.simplifiedReports ?? {} : {});
+  }
+
+  async function openSimplifiedSchool(school: CatalogSchool, link = false) {
+    if (!storageHydrated || schoolSwitching || simplifiedWorking || school.code === simplifiedSchoolCode) return;
+    setSchoolSwitching(true);
+    try {
+      const existing = await readSchoolWorkspace<ReturnType<typeof simplifiedSnapshot>>("simplified", school.code);
+      if (link && existing) throw new Error("Já existem relatórios guardados neste código. Abra a escola sem os substituir.");
+      const current = simplifiedSnapshot();
+      const name = validatedReportStructure?.metadata?.school || extractReportSchool(validatedReportText);
+      const associate = !simplifiedSchoolCode && !existing && (link || schoolNameMatches(name, school));
+      if (associate && name && !schoolNameMatches(name, school) && schoolCatalog.some((item) => schoolNameMatches(name, item))) throw new Error(`O relatório carregado identifica «${name}». Escolha a escola correspondente.`);
+      if (associate && !window.confirm(`Associar os ficheiros já carregados${name ? ` de «${name}»` : ""} a «${school.name}» (${school.code})?`)) return;
+      if (!simplifiedSchoolCode && !associate && (validatedReportName || simplifiedQuestionnaireText || simplifiedGraphs.length || Object.keys(simplifiedReports).length)) {
+        throw new Error("Associe primeiro os relatórios e ficheiros atualmente abertos à escola correspondente.");
+      }
+      if (simplifiedSchoolCode) await writeSchoolWorkspace("simplified", simplifiedSchoolCode, current);
+      const next = associate ? current : existing ?? {};
+      await writeSchoolWorkspace("simplified", school.code, next);
+      if (associate && localStorage.getItem(MAIN_STORAGE_KEY)) {
+        const old = JSON.parse(localStorage.getItem(MAIN_STORAGE_KEY) || "{}");
+        for (const key of ["simplifiedReports", "validatedReportName", "validatedReportText", "validatedReportConfirmed", "validatedReportStructure", "simplifiedQuestionnaireAnalysis"]) delete old[key];
+        localStorage.setItem(MAIN_STORAGE_KEY, JSON.stringify(old));
+      }
+      applySimplified(next, school);
+      setSimplifiedStatus(`Escola aberta neste menu: ${school.name}.`);
+    } catch (error) {
+      setSimplifiedStatus(error instanceof Error ? error.message : "Não foi possível abrir a escola. O trabalho aberto foi mantido.");
+    } finally { setSchoolSwitching(false); }
+  }
+
+  async function saveSimplifiedSchool() {
+    if (!simplifiedSchoolCode || schoolSwitching || simplifiedWorking) return;
+    setSchoolSwitching(true);
+    try {
+      await writeSchoolWorkspace("simplified", simplifiedSchoolCode, simplifiedSnapshot());
+      setSimplifiedStatus("Relatórios e ficheiros de trabalho guardados neste navegador.");
+    } catch { setSimplifiedStatus("Não foi possível guardar os relatórios neste navegador."); }
+    finally { setSchoolSwitching(false); }
+  }
+
   async function saveLocal() {
     if (!storageHydrated) {
       setBackupStatus("A gravação foi bloqueada enquanto os dados anteriores estão a ser restaurados.");
@@ -2289,7 +2441,9 @@ export default function Home() {
     }
     try {
       await createAutomaticRecoveryPoint("Antes de guardar manualmente");
-      window.localStorage.setItem(MAIN_STORAGE_KEY, JSON.stringify({ analysisEngineVersion: ANALYSIS_ENGINE_VERSION, simplifiedReportVersion: SIMPLIFIED_REPORT_VERSION, schoolName, evidence, documentCandidates, statisticalRecords, statisticalTreatments, questionnaireComments, questionnaireReport, interviews, interviewCandidates, interviewQuestionDrafts, files, fileAnalysis, narratives, triangulationRevisions, report, conclusions, indicatorApplicability, lastUpdated, simplifiedReports, validatedReportName, validatedReportText, validatedReportConfirmed, validatedReportStructure, simplifiedQuestionnaireAnalysis }));
+      const snapshot = overviewSnapshot();
+      if (overviewSchoolCode) await writeSchoolWorkspace("overview", overviewSchoolCode, snapshot);
+      window.localStorage.setItem(MAIN_STORAGE_KEY, JSON.stringify({ ...legacyReportSnapshot(), ...snapshot }));
       setSaved(true);
       window.setTimeout(() => setSaved(false), 1800);
     } catch {
@@ -2298,7 +2452,7 @@ export default function Home() {
   }
 
   function exportBackup() {
-    const payload = { analysisEngineVersion: ANALYSIS_ENGINE_VERSION, simplifiedReportVersion: SIMPLIFIED_REPORT_VERSION, schoolName, evidence, documentCandidates, statisticalRecords, statisticalTreatments, questionnaireComments, questionnaireReport, interviews, interviewCandidates, interviewQuestionDrafts, files, fileAnalysis, narratives, triangulationRevisions, report, conclusions, indicatorApplicability, lastUpdated, simplifiedReports, validatedReportName, validatedReportText, validatedReportConfirmed, validatedReportStructure, simplifiedQuestionnaireAnalysis };
+    const payload = { ...overviewSnapshot(), ...legacyReportSnapshot() };
     const backup = {
       format: "plataforma-aee-backup",
       version: 1,
@@ -2336,6 +2490,9 @@ export default function Home() {
       if (!Array.isArray(data.evidence) || !Array.isArray(data.documentCandidates) || !Array.isArray(data.interviews) || !Array.isArray(data.files) || typeof data.fileAnalysis !== "object" || data.fileAnalysis === null) throw new Error("Conteúdo incompleto");
       if (!window.confirm(`Importar a cópia de segurança de “${data.schoolName || "processo AEE"}”? O trabalho atualmente aberto será substituído.`)) return;
       await createAutomaticRecoveryPoint("Antes de importar uma cópia de segurança");
+      if (overviewSchoolCode) await writeSchoolWorkspace("overview", overviewSchoolCode, overviewSnapshot());
+      const legacy = simplifiedSchoolCode ? legacyReportSnapshot() : {};
+      setOverviewSchoolCode("");
       setSchoolName(typeof data.schoolName === "string" ? data.schoolName : "Nova escola");
       setEvidence(data.evidence);
       setDocumentCandidates(data.documentCandidates);
@@ -2347,12 +2504,21 @@ export default function Home() {
       setSelectedTreatmentIds([]);
       setQuestionnaireComments(Array.isArray(data.questionnaireComments) ? data.questionnaireComments : []);
       setQuestionnaireReport(typeof data.questionnaireReport === "string" ? data.questionnaireReport : "");
+      if (!simplifiedSchoolCode) {
       setSimplifiedReports(data.simplifiedReportVersion === SIMPLIFIED_REPORT_VERSION && data.simplifiedReports && typeof data.simplifiedReports === "object" ? data.simplifiedReports : {});
       setValidatedReportName(typeof data.validatedReportName === "string" ? data.validatedReportName : "");
       setValidatedReportText(typeof data.validatedReportText === "string" ? data.validatedReportText : "");
       setValidatedReportConfirmed(Boolean(data.validatedReportConfirmed));
       setValidatedReportStructure(data.validatedReportStructure && typeof data.validatedReportStructure === "object" ? data.validatedReportStructure : null);
       setSimplifiedQuestionnaireAnalysis(data.simplifiedQuestionnaireAnalysis && typeof data.simplifiedQuestionnaireAnalysis === "object" ? data.simplifiedQuestionnaireAnalysis : { grupos: [] });
+      setValidatedReportCover(null);
+      if (validatedReportCoverPreview) URL.revokeObjectURL(validatedReportCoverPreview);
+      setValidatedReportCoverPreview("");
+      simplifiedGraphs.forEach((graph) => URL.revokeObjectURL(graph.preview));
+      setSimplifiedGraphs([]);
+      setSimplifiedQuestionnaireFiles([]);
+      setSimplifiedQuestionnaireText("");
+      }
       setInterviews(data.interviews);
       setInterviewCandidates(Array.isArray(data.interviewCandidates) ? data.interviewCandidates : []);
       setInterviewQuestionDrafts(Array.isArray(data.interviewQuestionDrafts) ? data.interviewQuestionDrafts : []);
@@ -2369,7 +2535,7 @@ export default function Home() {
       setPrivacyConfirmed([]);
       setPreparedDocuments([]);
       setChangesPending(false);
-      window.localStorage.setItem(MAIN_STORAGE_KEY, JSON.stringify({ ...data, analysisEngineVersion: ANALYSIS_ENGINE_VERSION, simplifiedReportVersion: SIMPLIFIED_REPORT_VERSION, simplifiedReports: data.simplifiedReportVersion === SIMPLIFIED_REPORT_VERSION ? data.simplifiedReports : {}, narratives: generatedContentIsCurrent ? data.narratives : {}, triangulationRevisions: generatedContentIsCurrent ? data.triangulationRevisions : {}, report: generatedContentIsCurrent ? data.report : "", conclusions: generatedContentIsCurrent ? data.conclusions : [] }));
+      window.localStorage.setItem(MAIN_STORAGE_KEY, JSON.stringify({ ...data, overviewSchoolCode: "", analysisEngineVersion: ANALYSIS_ENGINE_VERSION, simplifiedReportVersion: SIMPLIFIED_REPORT_VERSION, simplifiedReports: data.simplifiedReportVersion === SIMPLIFIED_REPORT_VERSION ? data.simplifiedReports : {}, narratives: generatedContentIsCurrent ? data.narratives : {}, triangulationRevisions: generatedContentIsCurrent ? data.triangulationRevisions : {}, report: generatedContentIsCurrent ? data.report : "", conclusions: generatedContentIsCurrent ? data.conclusions : [], ...legacy }));
       setBackupStatus(generatedContentIsCurrent ? "Cópia importada e guardada neste navegador." : "Cópia anterior importada. As evidências foram preservadas; triangulação, relatório e menções devem ser recalculados na v10.");
       window.setTimeout(() => setBackupStatus(""), 4000);
     } catch {
@@ -2409,7 +2575,9 @@ export default function Home() {
       minute: "2-digit",
     }).format(new Date());
     try {
-      window.localStorage.setItem(MAIN_STORAGE_KEY, JSON.stringify({ analysisEngineVersion: ANALYSIS_ENGINE_VERSION, simplifiedReportVersion: SIMPLIFIED_REPORT_VERSION, schoolName, evidence, documentCandidates, statisticalRecords, statisticalTreatments, questionnaireComments, questionnaireReport, interviews, interviewCandidates, interviewQuestionDrafts, files, fileAnalysis, narratives: refreshedNarratives, triangulationRevisions, report: refreshedReport, conclusions, indicatorApplicability, lastUpdated: timestamp, simplifiedReports, validatedReportName, validatedReportText, validatedReportConfirmed, validatedReportStructure, simplifiedQuestionnaireAnalysis }));
+      const snapshot = { ...overviewSnapshot(), narratives: refreshedNarratives, report: refreshedReport, lastUpdated: timestamp, changesPending: false };
+      if (overviewSchoolCode) await writeSchoolWorkspace("overview", overviewSchoolCode, snapshot);
+      window.localStorage.setItem(MAIN_STORAGE_KEY, JSON.stringify({ ...legacyReportSnapshot(), ...snapshot }));
       setReport(refreshedReport);
       setNarratives(refreshedNarratives);
       setLastUpdated(timestamp);
@@ -2431,6 +2599,7 @@ export default function Home() {
       const summary = `${Array.isArray(payload.evidence) ? payload.evidence.length : 0} evidências, ${Array.isArray(payload.statisticalRecords) ? payload.statisticalRecords.length : 0} registos estatísticos e ${Array.isArray(payload.interviews) ? payload.interviews.length : 0} entrevistas`;
       const createdAt = new Intl.DateTimeFormat("pt-PT", { dateStyle: "short", timeStyle: "short" }).format(new Date(snapshot.createdAt));
       if (!window.confirm(`Restaurar a versão automática de ${createdAt} (${summary})? O estado atualmente aberto será substituído.`)) return;
+      if (simplifiedSchoolCode) await writeSchoolWorkspace("simplified", simplifiedSchoolCode, simplifiedSnapshot());
       window.localStorage.setItem(MAIN_STORAGE_KEY, snapshot.serialized);
       window.location.reload();
     } catch {
@@ -2441,6 +2610,7 @@ export default function Home() {
   async function resetProcess() {
     try {
       await createAutomaticRecoveryPoint("Antes de reiniciar o processo");
+      if (overviewSchoolCode) await writeSchoolWorkspace("overview", overviewSchoolCode, overviewSnapshot());
     } catch {
       setBackupStatus("O reinício foi cancelado porque não foi possível criar uma versão automática de recuperação.");
       setShowResetConfirm(false);
@@ -2469,6 +2639,7 @@ export default function Home() {
       simplifiedReportVersion: SIMPLIFIED_REPORT_VERSION,
     };
     setSchoolName(emptyProcess.schoolName);
+    setOverviewSchoolCode("");
     setEvidence(emptyProcess.evidence);
     setDocumentCandidates(emptyProcess.documentCandidates);
     setSelectedCandidates([]);
@@ -2478,19 +2649,6 @@ export default function Home() {
     setSelectedTreatmentIds([]);
     setQuestionnaireComments([]);
     setQuestionnaireReport("");
-    setSimplifiedReports({});
-    setValidatedReportName("");
-    setValidatedReportText("");
-    setValidatedReportConfirmed(false);
-    setValidatedReportStructure(null);
-    setValidatedReportCover(null);
-    if (validatedReportCoverPreview) URL.revokeObjectURL(validatedReportCoverPreview);
-    setValidatedReportCoverPreview("");
-    simplifiedGraphs.forEach((item) => URL.revokeObjectURL(item.preview));
-    setSimplifiedGraphs([]);
-    setSimplifiedQuestionnaireFiles([]);
-    setSimplifiedQuestionnaireText("");
-    setSimplifiedQuestionnaireAnalysis({ grupos: [] });
     setInterviews(emptyProcess.interviews);
     setInterviewCandidates([]);
     setInterviewQuestionDrafts([]);
@@ -2512,7 +2670,7 @@ export default function Home() {
     setFilterStatus("Todos");
     setView("visao");
     setShowResetConfirm(false);
-    window.localStorage.setItem(MAIN_STORAGE_KEY, JSON.stringify(emptyProcess));
+    window.localStorage.setItem(MAIN_STORAGE_KEY, JSON.stringify({ ...emptyProcess, ...legacyReportSnapshot() }));
   }
 
   async function handleFiles(event: ChangeEvent<HTMLInputElement>) {
@@ -3952,6 +4110,21 @@ export default function Home() {
         }
       }
       if (!structure) throw new Error("Não foi possível ler a estrutura do relatório.");
+      const sourceSchool = structure.metadata?.school;
+      if (simplifiedSchool && !schoolNameMatches(sourceSchool || "", simplifiedSchool)) {
+        if (sourceSchool && schoolCatalog.some((item) => schoolNameMatches(sourceSchool, item))) {
+          throw new Error(`O documento pertence a «${sourceSchool}». Abra essa escola neste menu antes de o carregar.`);
+        }
+        if (!window.confirm(`O nome no documento (${sourceSchool || "não identificado"}) não coincide com o catálogo. Confirma que pertence a «${simplifiedSchool.name}»?`)) {
+          setSimplifiedStatus("Carregamento cancelado. Os ficheiros anteriores foram mantidos.");
+          return;
+        }
+      }
+      if (simplifiedSchool && structure.metadata) {
+        structure.metadata = { ...structure.metadata, school: simplifiedSchool.name };
+        structure.warnings = structure.warnings.filter((warning) => warning !== "Não foi possível confirmar a identificação da unidade orgânica.");
+        structure.complete = structure.warnings.length === 0;
+      }
       setValidatedReportName(file.name);
       setValidatedReportText(text);
       setValidatedReportStructure(structure);
@@ -3961,7 +4134,6 @@ export default function Home() {
       setValidatedReportConfirmed(false);
       setSimplifiedReports({});
       setSimplifiedStatus(`${file.name}: ${text.length.toLocaleString("pt-PT")} caracteres extraídos. ${structure.complete ? "As classificações, os pontos fortes e as áreas de melhoria foram verificados nas tabelas do relatório." : `A geração ficou bloqueada: ${structure.warnings.join(" ")}`}${cover ? " A imagem da escola foi recolhida para a capa dos templates." : " Não foi possível identificar uma imagem; confirme a capa antes da exportação."}`);
-      setChangesPending(true);
     } catch (error) {
       setSimplifiedStatus(error instanceof Error ? error.message : "Não foi possível ler o relatório.");
     } finally {
@@ -4005,7 +4177,6 @@ export default function Home() {
       setSimplifiedQuestionnaireAnalysis(payload.analysis ?? { grupos: [] });
       const warnings = (payload.analysis?.grupos ?? []).flatMap((group: any) => group.avisos ?? []);
       setSimplifiedStatus(`${payload.analysis?.grupos?.length ?? 0} grupo(s) analisado(s) sem IA.${warnings.length ? ` Foram assinalados ${warnings.length} aviso(s) para revisão.` : " Todos os itens passaram a validação numérica."}`);
-      setChangesPending(true);
     } catch (error) {
       setSimplifiedStatus(error instanceof Error ? error.message : "Não foi possível analisar os questionários.");
     } finally {
@@ -4059,7 +4230,6 @@ export default function Home() {
       setSimplifiedReports((current) => ({ ...current, [audience]: payload.content }));
       setSimplifiedAudience(audience);
       setSimplifiedStatus(`Relatório para ${audience === "alunos" ? "alunos" : "famílias"} produzido. A validação humana continua obrigatória antes de exportar.`);
-      setChangesPending(true);
     } catch (error) {
       setSimplifiedStatus(error instanceof Error ? error.message : "Não foi possível gerar o relatório simplificado.");
     } finally {
@@ -4079,7 +4249,6 @@ export default function Home() {
     setSimplifiedReports((current) => ({ ...current, [audience]: content }));
     setSimplifiedAudience(audience);
     setSimplifiedStatus(`Rascunho local para ${audience === "alunos" ? "alunos" : "famílias"} criado sem chamada à IA. Reveja sobretudo a simplificação das frases e a seleção dos projetos.`);
-    setChangesPending(true);
   }
 
   async function buildCompleteSimplifiedPackage() {
@@ -4111,7 +4280,6 @@ export default function Home() {
       await exportSimplifiedReport("alunos", packageData.alunos, packageData.questionarios, []);
       await exportSimplifiedReport("familias", packageData.familias, packageData.questionarios, []);
       setSimplifiedStatus(`Operação concluída: 1 chamada à IA apenas para os textos; ${packageData.questionarios.grupos.length} questionário(s) calculado(s) sem IA; dois templates Word preenchidos.`);
-      setChangesPending(true);
     } catch (error) {
       setSimplifiedStatus(error instanceof Error ? error.message : "Não foi possível produzir o pacote completo.");
     } finally {
@@ -4125,7 +4293,6 @@ export default function Home() {
       if (!content) return current;
       return { ...current, [audience]: { ...content, [section]: { ...content[section], [domain]: value.split("\n").map((item) => item.trim()).filter(Boolean) } } };
     });
-    setChangesPending(true);
   }
 
   async function exportSimplifiedReport(audience: SimplifiedAudience, contentOverride?: SimplifiedReportContent, analysisOverride?: any, graphsOverride?: SimplifiedGraph[]) {
@@ -4138,7 +4305,7 @@ export default function Home() {
       const graphs = (graphsOverride ?? simplifiedGraphs).filter((graph) => !graph.audience || graph.audience === audience);
       const form = new FormData();
       form.append("audience", audience);
-      const reportSchool = validatedReportStructure?.metadata?.school;
+      const reportSchool = simplifiedSchool?.name || validatedReportStructure?.metadata?.school;
       if (!reportSchool) throw new Error("Volte a carregar o relatório técnico para confirmar a identificação da escola.");
       form.append("school", reportSchool);
       form.append("content", JSON.stringify(content));
@@ -4204,19 +4371,19 @@ export default function Home() {
         </div>
       </aside>
 
-      <section className="workspace">
+      <section className="workspace" inert={schoolSwitching}>
         <header className="topbar">
           <div>
             <p className="eyebrow">Processo de demonstração</p>
             <div className="process-title-row">
-              <input className="process-name" value={schoolName} onChange={(event) => { setSchoolName(event.target.value); setChangesPending(true); }} aria-label="Nome da escola ou agrupamento" />
+              {view === "simplificados" ? <strong>{simplifiedSchool?.name || "Relatórios simplificados"}</strong> : <input className="process-name" value={overviewSchool?.name || schoolName} readOnly={Boolean(overviewSchool)} onChange={(event) => { setSchoolName(event.target.value); setChangesPending(true); }} aria-label="Nome da escola ou agrupamento" />}
               <span>· Avaliação externa</span>
             </div>
           </div>
           <div className="top-actions">
             <span className="badge">Versão {APP_BUILD}</span>
             <span className="badge safe">Privado</span>
-            <div className={changesPending ? "update-state pending" : "update-state"}>
+            {view !== "simplificados" && <><div className={changesPending ? "update-state pending" : "update-state"}>
               <small>{changesPending ? "Triangulação automática" : "Última atualização"}</small>
               <strong>{changesPending ? "Minuta por atualizar" : lastUpdated || "Ainda não efetuada"}</strong>
             </div>
@@ -4226,7 +4393,7 @@ export default function Home() {
             <label className="button secondary" htmlFor="import-backup">Importar cópia</label>
             <input id="import-backup" type="file" accept="application/json,.json" onChange={importBackup} hidden />
             <button className="button secondary" onClick={restoreAutomaticRecovery}>Restaurar anterior</button>
-            <button className="button danger-ghost" onClick={() => setShowResetConfirm(true)}>Novo processo</button>
+            <button className="button danger-ghost" onClick={() => setShowResetConfirm(true)}>Novo processo</button></>}
           </div>
         </header>
 
@@ -4235,13 +4402,14 @@ export default function Home() {
         {showResetConfirm && <div className="modal-backdrop" role="presentation">
           <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="reset-title">
             <p className="eyebrow">Novo processo</p>
-            <h2 id="reset-title">Apagar os dados da escola atual?</h2>
-            <p>Serão retirados do processo aberto os documentos inventariados, evidências, entrevistas, triangulação e minuta. Antes da operação será criada uma versão automática de recuperação.</p>
-            <div className="action-row"><button className="button secondary" onClick={() => setShowResetConfirm(false)}>Cancelar</button><button className="button danger" onClick={resetProcess}>Apagar e começar de novo</button></div>
+            <h2 id="reset-title">Fechar o processo atual e começar outro?</h2>
+            <p>O processo associado a um código será guardado. Os relatórios simplificados não são alterados. Antes da operação será criada uma versão automática de recuperação.</p>
+            <div className="action-row"><button className="button secondary" onClick={() => setShowResetConfirm(false)}>Cancelar</button><button className="button danger" onClick={resetProcess}>Fechar e começar outro</button></div>
           </section>
         </div>}
 
         {view === "visao" && <section className="view">
+          <SchoolPicker label="Escola do processo AEE" school={overviewSchool} catalog={schoolCatalog} disabled={!storageHydrated || schoolSwitching || overviewBusy} onOpen={openOverviewSchool} onLink={(school) => openOverviewSchool(school, true)} onSave={saveLocal} />
           <div className="hero-grid">
             <div className="hero-copy">
               <p className="eyebrow">Quadro de referência carregado</p>
@@ -4630,6 +4798,8 @@ export default function Home() {
           return <section className="view simplified-reports-view">
             <div className="page-heading"><div><p className="eyebrow">Agente 9 · Comunicação dos resultados</p><h2>Relatórios simplificados</h2><p>Produza, valide e exporte as versões destinadas aos alunos e às famílias. A exportação exige redação validada pelo motor institucional atual.</p></div><span className="badge">Motor {SIMPLIFIED_MOTOR_RELEASE}</span></div>
             <div className="narrative-guidance"><strong>Condição de utilização</strong><span>O documento carregado deve ser a versão final validada pela equipa. A IA simplifica a linguagem; não reabre a avaliação nem pode alterar o sentido dos juízos.</span></div>
+            <SchoolPicker label="Escola dos relatórios simplificados" school={simplifiedSchool} catalog={schoolCatalog} disabled={!storageHydrated || schoolSwitching || simplifiedWorking} onOpen={openSimplifiedSchool} onLink={(school) => openSimplifiedSchool(school, true)} onSave={saveSimplifiedSchool} />
+            {simplifiedStatus && <p role="status">{simplifiedStatus}</p>}
             <section className="simplified-source-card">
               <div className="section-heading"><div><p className="eyebrow">1 · Fonte obrigatória</p><h3>Relatório técnico validado</h3><p>Formatos aceites: Word, PDF e texto. O conteúdo substitui qualquer minuta ainda existente na plataforma.</p></div><label className="button secondary file-button">Carregar relatório<input type="file" accept=".docx,.pdf,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" onChange={loadValidatedReport} hidden /></label></div>
               {validatedReportName ? <><div className="uploaded-source"><div><strong>{validatedReportName}</strong><small>{validatedReportText.length.toLocaleString("pt-PT")} caracteres extraídos</small></div><label className="checkbox-line"><input type="checkbox" disabled={!validatedReportStructure?.complete} checked={validatedReportConfirmed} onChange={(event) => setValidatedReportConfirmed(event.target.checked)} /> Confirmo que corresponde ao relatório final validado</label></div>
@@ -4646,12 +4816,10 @@ export default function Home() {
               <div><p className="eyebrow">Percurso recomendado</p><h3>Gerar tudo com um clique</h3><p>Analisa todos os questionários, constrói automaticamente os gráficos com cores próprias para cada público, redige os dois relatórios, aplica os templates e descarrega os dois ficheiros Word.</p></div>
               <button className="button primary" disabled={!validatedReportConfirmed || !validatedReportStructure?.complete || !simplifiedQuestionnaireText || simplifiedWorking} onClick={buildCompleteSimplifiedPackage}>{simplifiedWorking ? "A produzir o pacote completo…" : "Gerar os 2 relatórios e gráficos · 1 clique · 1 chamada"}</button>
             </section>
-            {simplifiedStatus && <div className="statistics-status" role="status">{simplifiedStatus}</div>}
             <section className="simplified-editor-card">
               <div className="simplified-tabs"><button className={simplifiedAudience === "alunos" ? "selected" : ""} onClick={() => setSimplifiedAudience("alunos")}>Relatório — Alunos</button><button className={simplifiedAudience === "familias" ? "selected family" : "family"} onClick={() => setSimplifiedAudience("familias")}>Relatório — Famílias</button></div>
               <div className="section-heading"><div><p className="eyebrow">3 · Redação e validação</p><h3>{simplifiedAudience === "alunos" ? "Versão para alunos" : "Versão para pais e encarregados de educação"}</h3><p>{simplifiedAudience === "alunos" ? "Linguagem clara, não infantilizada, com o que está a correr bem, o que pode melhorar e projetos interessantes." : "Linguagem acessível, com pontos fortes, áreas de melhoria, projetos e valorização do papel das famílias."}</p></div><div className="action-row"><button className="button primary" disabled={!validatedReportConfirmed || !validatedReportStructure?.complete || simplifiedWorking} onClick={() => generateSimplifiedReport(simplifiedAudience)}>{simplifiedWorking ? "A processar…" : content ? "Rever novamente com IA · 1 chamada" : "Gerar com validação institucional · 1 chamada"}</button><button className="button secondary" disabled={!content || content.generation?.version !== SIMPLIFIED_REPORT_VERSION || simplifiedWorking} onClick={() => exportSimplifiedReport(simplifiedAudience)}>Guardar Word com template</button></div></div>
               {content && content.generation?.version !== SIMPLIFIED_REPORT_VERSION && <div className="statistics-status"><strong>Exportação bloqueada:</strong> este conteúdo foi criado por um motor anterior ou pelo antigo rascunho local. Gere novamente com a versão atual.</div>}
-              {simplifiedStatus && <div className="statistics-status" role="status">{simplifiedStatus}</div>}
               {!content ? <div className="empty-analysis"><strong>Esta versão ainda não foi produzida.</strong><p>O relatório para alunos e o relatório para famílias são gerados e validados separadamente.</p></div> : <div className="simplified-content-editor">
                 <label>Introdução<textarea value={content.introducao} onChange={(event) => setSimplifiedReports((current) => ({ ...current, [simplifiedAudience]: { ...content, introducao: event.target.value } }))} /></label>
                 <h3>{simplifiedAudience === "alunos" ? "O que está a correr bem?" : "Pontos fortes"}</h3>

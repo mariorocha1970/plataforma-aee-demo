@@ -13,7 +13,7 @@ const bodyLine = 240;
 
 type Block = { element: string; height: number; keepNext?: boolean };
 type Conclusion = { domain: string; rating: string; strengths: string[]; improvements: string[] };
-type Layout = { body: string; title: string; intro: string; domain: string; field: string; scaleTitle: string; scale: string[]; tables: string[] };
+type Layout = { body: string; title: string; intro: string; introBody: string; introduction: string[]; domain: string; field: string; fieldGap: string; domainGap: string[]; scaleTitle: string; scale: string[]; tables: string[] };
 
 function xml(value: string) {
   return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "")
@@ -38,6 +38,22 @@ function paragraph(layout: Layout, text: string, level = 0, donor?: string): Blo
     element: (donor ?? [layout.body, layout.title, layout.domain, layout.field][level]).replace("__AEE_TEXT__", () => xml(text)),
     height: measuredLines(text, [85, 48, 56, 64][level]) * line + after + (level ? 90 : 0),
     keepNext: Boolean(level),
+  };
+}
+
+function introductionParagraph(layout: Layout, parts: [string, boolean][]): Block {
+  const full = parts.map(([value]) => value).join("");
+  return {
+    ...paragraph(layout, full, 0, layout.introBody),
+    element: layout.introBody.replace(/<w:r(?:\s[^>]*)?>(?:(?!<\/w:r>)[\s\S])*?__AEE_TEXT__(?:(?!<\/w:r>)[\s\S])*?<\/w:r>/u, run =>
+      parts.map(([value, red]) => {
+        let next = run.replace("__AEE_TEXT__", () => xml(value));
+        if (!red) return next;
+        next = next.replace(/<w:color\b[^>]*\/>/gu, "");
+        return next.includes("</w:rPr>")
+          ? next.replace("</w:rPr>", '<w:color w:val="FF0000"/></w:rPr>')
+          : next.replace("<w:t", '<w:rPr><w:color w:val="FF0000"/></w:rPr><w:t');
+      }).join("")),
   };
 }
 
@@ -110,9 +126,27 @@ export async function POST(request: Request) {
     const zip = await JSZip.loadAsync(template);
     const layout: Layout = JSON.parse(await zip.file("aee-layout.json")!.async("string"));
     const p = (text: string, level = 0, donor?: string) => paragraph(layout, text, level, donor);
+    let previousHeading = true;
+    const bodyBlocks = normalizeAcronyms(narrative).split(/\r?\n/u).map(line => line.trim()).filter(Boolean).flatMap((line): Block[] => {
+      const field = /^5\.\d\.\d\b/u.test(line);
+      const domain = !field && /^5\.\d\b/u.test(line);
+      const gaps = previousHeading ? [] : domain ? layout.domainGap : field ? [layout.fieldGap] : [];
+      previousHeading = field || domain;
+      return [...gaps.map(element => ({ element, height: 240, keepNext: true })),
+        field ? p(line.replace(/^5\.\d\.\d[.\s–—:-]+/u, ""), 3) : domain ? p(line, 2) : p(line)];
+    });
     const blocks: Block[] = [
       p("1. Introdução", 1, layout.intro),
-      p(`O presente projeto de relatório apresenta os resultados da avaliação externa da unidade orgânica «${school}». Os juízos e as classificações ficam sujeitos à apreciação e validação da equipa de avaliação.`),
+      ...layout.introduction.map(element => ({ element, height: 900 })),
+      introductionParagraph(layout, [
+        ["O presente relatório apresenta os resultados da avaliação externa ", false],
+        [`d${/^Escola\b/iu.test(school) ? "a" : "o"} ${school}`, true],
+        [", realizada pela equipa de avaliadores com recurso a uma metodologia que inclui ", false],
+        ["a observação da prática educativa e letiva, efetuada [indicar as datas], a análise dos documentos estruturantes, dos dados estatísticos oficiais e das respostas aos questionários de satisfação aplicados a [indicar os grupos inquiridos], bem como a visita às instalações e entrevistas a elementos da comunidade educativa, realizadas [indicar as datas]", true],
+        [".", false],
+      ]),
+      introductionParagraph(layout, [["A equipa de avaliação externa ", false],
+        ["[indicar os estabelecimentos visitados e aqueles em que se realizou a observação da prática educativa e letiva]", true], [".", false]]),
       p("Escala de avaliação", 3, layout.scaleTitle),
       ...layout.scale.map((element) => ({ element, height: 900 })),
       p("2. Quadro-resumo das classificações", 1),
@@ -122,8 +156,7 @@ export async function POST(request: Request) {
       p("4. Áreas de melhoria", 1),
       ...summaryTables(layout, "Áreas de melhoria", conclusions.map((item) => ({ name: item.domain, lines: item.improvements.length ? item.improvements : ["Por validar pela equipa."] }))),
       p("5. Juízos avaliativos", 1),
-      ...normalizeAcronyms(narrative).split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).map((line) =>
-        /^5\.\d\.\d\b/u.test(line) ? p(line.replace(/^5\.\d\.\d[.\s–—:-]+/u, ""), 3) : /^5\.\d\b/u.test(line) ? p(line, 2) : p(line)),
+      ...bodyBlocks,
       p("6. Proposta de avaliação intercalar", 1),
       p("Proposta a apreciar pela equipa de avaliação, após validação dos juízos e da documentação de suporte."),
     ];

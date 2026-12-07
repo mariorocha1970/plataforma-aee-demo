@@ -7,10 +7,10 @@ import { normalizeReportTypography, reviewReport, reportStructureIssues } from "
 import { ReportFieldEditor } from "./report-field-editor";
 import { preserveProtectedReportFields, protectedReportFields, readFieldRevisions, reportField, type FieldRevisions } from "./report-field-revision";
 import { extractHomologatedFields, type HomologatedReport } from "./homologated-report";
-import { SchoolPicker, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
+import { SchoolPicker, homologatedSchoolMatch, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.07-v40.10";
+const APP_BUILD = "2026.12.07-v40.11";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -4003,9 +4003,11 @@ export default function Home() {
     try {
       const text = (await extractFile(file)).map(chunk => chunk.text).join("\n\n");
       const structure = await extractValidatedReportStructure(file, text);
-      if (!schoolNameMatches(structure.metadata?.school ?? "", overviewSchool)) {
-        throw new Error("Não foi possível confirmar que o documento pertence à escola atualmente aberta.");
-      }
+      const sourceSchool = structure.metadata?.school ?? "";
+      const schoolMatch = homologatedSchoolMatch(sourceSchool, overviewSchool, schoolCatalog);
+      if (schoolMatch !== "match") throw new Error(
+        `${schoolMatch === "ambiguous" ? "O nome do Word corresponde a mais do que uma escola no catálogo." : "Não foi possível confirmar a escola."} Escola aberta: ${overviewSchool.code} · ${overviewSchool.name}. Nome no Word: ${sourceSchool || "não identificado"}.`
+      );
       const extracted = extractHomologatedFields(text, fields, structure);
       const document: HomologatedReport = { ...extracted, file, name: file.name, importedAt: new Date().toISOString() };
       setHomologatedPreview({ schoolCode: overviewSchoolCode, document });

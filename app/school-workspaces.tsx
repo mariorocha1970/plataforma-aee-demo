@@ -9,13 +9,20 @@ export function schoolSearchKey(value: string) {
   return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
-export function schoolNameMatches(name: string, school: CatalogSchool) {
+export function schoolNameMatches(name: string, school: CatalogSchool, allowReportVariant = false) {
   const county = schoolSearchKey(school.county);
   const key = (value: string) => {
     const text = schoolSearchKey(value);
-    return county && text.endsWith(" " + county) ? text.slice(0, -county.length - 1) : text;
+    const withoutCounty = county && text.endsWith(" " + county) ? text.slice(0, -county.length - 1) : text;
+    return allowReportVariant ? withoutCounty.replace(/^agrupamento de escolas de (?=\S)/u, "agrupamento de escolas ") : withoutCounty;
   };
   return Boolean(name && key(name) === key(school.name));
+}
+
+export function homologatedSchoolMatch(name: string, school: CatalogSchool, catalog: CatalogSchool[]) {
+  const matches = new Set([...catalog, school].filter(item => schoolNameMatches(name, item, true)).map(item => item.code));
+  if (!matches.has(school.code)) return "mismatch";
+  return matches.size === 1 ? "match" : "ambiguous";
 }
 
 function workspaceRequest<T>(area: Area, code: string, mode: IDBTransactionMode, action: (store: IDBObjectStore, key: string) => IDBRequest<T>): Promise<T> {

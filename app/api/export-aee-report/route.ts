@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import JSZip from "jszip";
 import { normalizeAcronyms } from "../../text-normalization";
+import { normalizeReportTypography, reportStructureIssues } from "../../report-review";
 
 export const runtime = "nodejs";
 const domains = ["Autoavaliação", "Liderança e gestão", "Prestação do serviço educativo", "Resultados"];
@@ -32,6 +33,7 @@ function measuredLines(text: string, capacity: number) {
 }
 
 function paragraph(layout: Layout, text: string, level = 0, donor?: string): Block {
+  text = normalizeReportTypography(text);
   const line = [bodyLine, 400, 340, 310][level];
   const after = level ? 120 : 100;
   return {
@@ -113,6 +115,32 @@ export async function POST(request: Request) {
   }
   const school = data.school.trim();
   const report: string = data.report;
+  const issues = reportStructureIssues(report);
+  if (issues.length) return new Response(issues.join(" "), { status: 422 });
+  const metadata = data.metadata;
+  const note = (value: unknown, limit: number) => typeof value === "string" ? value.trim().slice(0, limit) : "";
+  const visited = note(metadata?.visited, 1000);
+  const observed = note(metadata?.observed, 1000);
+  const methods = note(metadata?.methods, 1800);
+  const schools = note(metadata?.schools, 3000).split(/\r?\n/u).map(line => line.split("|").map(part => part.trim())).filter(row => row[0]);
+  if (schools.length > 30 || schools.some(row => row.length !== 2 || !row[1])) {
+    return new Response("Na constituição da unidade orgânica, use uma linha por estabelecimento no formato «Nome | níveis/ciclos» (até 30 linhas).", { status: 422 });
+  }
+  const characterization = note(metadata?.characterization, 4000);
+  const survey = note(data.questionnaireReport, 50_000);
+  const infoEscolas = note(metadata?.infoEscolas, 1000);
+  let link: URL | undefined;
+  if (infoEscolas) {
+    try { link = new URL(infoEscolas); } catch { /* Exibir mensagem de validação abaixo. */ }
+    if (!link || link.protocol !== "https:" || !["infoescolas.medu.pt", "www.infoescolas.medu.pt", "infoescolas.dgeec.medu.pt"].includes(link.hostname) || link.username || link.password)
+      return new Response("Indique uma ligação HTTPS do portal InfoEscolas.", { status: 422 });
+  }
+  const intercalary = note(metadata?.intercalary, 3000);
+  const intercalaryReason = metadata?.intercalaryReason;
+  const mentionsDomain = domains.some(domain => new RegExp(`(?:^|[^\\p{L}])${domain}(?:[^\\p{L}]|$)`, "iu").test(intercalary));
+  if ((intercalary || intercalaryReason) && (!mentionsDomain || !["deterioração", "resultados insuficientes"].includes(intercalaryReason))) {
+    return new Response("A proposta intercalar exige um fundamento elegível e um texto que indique os domínios em causa.", { status: 422 });
+  }
   const conclusions: Conclusion[] = domains.map((domain) => {
     const found = Array.isArray(data.conclusions) ? data.conclusions.find((c: any) => c?.domain === domain) : null;
     const items = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && Boolean(item.trim())).map((item) => item.trim()) : [];
@@ -136,17 +164,28 @@ export async function POST(request: Request) {
         field ? p(line.replace(/^5\.\d\.\d[.\s–—:-]+/u, ""), 3) : domain ? p(line, 2) : p(line)];
     });
     const blocks: Block[] = [
+      ...(schools.length ? [
+        p("Constituição da unidade orgânica", 1),
+        ...Array.from({ length: Math.ceil(schools.length / 15) }, (_, index) => {
+          const batch = schools.slice(index * 15, index * 15 + 15);
+          return {
+          element: '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:bottom w:val="single"/><w:insideH w:val="single"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="5200"/><w:gridCol w:w="2800"/></w:tblGrid>' +
+            [["Estabelecimento de educação e ensino", "Níveis/ciclos"], ...batch].map((row, i) => '<w:tr><w:trPr><w:cantSplit/>' + (i ? "" : '<w:tblHeader/>') + '</w:trPr>' +
+              row.map(value => '<w:tc>' + p(value).element + '</w:tc>').join("") + '</w:tr>').join("") + '</w:tbl>',
+          height: (batch.length + 1) * 460,
+          };
+        }),
+      ] : []),
       p("1. Introdução", 1, layout.intro),
       ...layout.introduction.map(element => ({ element, height: 900 })),
       introductionParagraph(layout, [
         ["O presente relatório apresenta os resultados da avaliação externa ", false],
         [`d${/^Escola\b/iu.test(school) ? "a" : "o"} ${school}`, true],
-        [", realizada pela equipa de avaliadores com recurso a uma metodologia que inclui ", false],
-        ["a observação da prática educativa e letiva, efetuada [indicar as datas], a análise dos documentos estruturantes, dos dados estatísticos oficiais e das respostas aos questionários de satisfação aplicados a [indicar os grupos inquiridos], bem como a visita às instalações e entrevistas a elementos da comunidade educativa, realizadas [indicar as datas]", true],
         [".", false],
       ]),
-      introductionParagraph(layout, [["A equipa de avaliação externa ", false],
-        ["[indicar os estabelecimentos visitados e aqueles em que se realizou a observação da prática educativa e letiva]", true], [".", false]]),
+      ...(methods ? [p(methods, 0, layout.introBody)] : []),
+      introductionParagraph(layout, [["Estabelecimentos visitados: ", false], [visited || "[a confirmar pela equipa]", !visited]]),
+      introductionParagraph(layout, [["Observação da prática educativa e letiva: ", false], [observed || "[estabelecimentos a confirmar pela equipa]", !observed]]),
       p("Escala de avaliação", 3, layout.scaleTitle),
       ...layout.scale.map((element) => ({ element, height: 900 })),
       p("2. Quadro-resumo das classificações", 1),
@@ -157,16 +196,31 @@ export async function POST(request: Request) {
       ...summaryTables(layout, "Áreas de melhoria", conclusions.map((item) => ({ name: item.domain, lines: item.improvements.length ? item.improvements : ["Por validar pela equipa."] }))),
       p("5. Juízos avaliativos", 1),
       ...bodyBlocks,
-      p("6. Proposta de avaliação intercalar", 1),
-      p("Proposta a apreciar pela equipa de avaliação, após validação dos juízos e da documentação de suporte."),
+      ...(intercalary ? [p("6. Proposta de avaliação intercalar", 1), p(`Fundamento: ${intercalaryReason}.`), p(intercalary)] : []),
     ];
     const pages = paginate(blocks);
+    const annex = [
+      ...(characterization ? [p("Caracterização da unidade orgânica", 2), ...characterization.split(/\r?\n/u).filter(Boolean).map(line => p(line))] : []),
+      ...(link ? [{ ...p("InfoEscolas — Estatísticas das Escolas"), element: '<w:p><w:hyperlink r:id="rIdAeeInfoEscolas"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>InfoEscolas — Estatísticas das Escolas</w:t></w:r></w:hyperlink></w:p>' }] : []),
+      ...(survey ? [p("Relatório dos questionários de satisfação", 2), ...survey.split(/\r?\n/u).filter(Boolean).map(line => p(line))] : []),
+    ];
+    if (link) {
+      const rels = zip.file("word/_rels/document.xml.rels");
+      if (!rels) throw new Error("O modelo Word não contém as relações necessárias.");
+      zip.file("word/_rels/document.xml.rels", (await rels.async("string")).replace("</Relationships>", () =>
+        '<Relationship Id="rIdAeeInfoEscolas" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="' +
+        xml(link.href).replace(/"/gu, "&quot;") + '" TargetMode="External"/></Relationships>'));
+    }
     const county = typeof data.county === "string" ? data.county.trim().slice(0, 100) : "";
     const cleanSchool = county ? school.replace(new RegExp("[,–—-]\\s*" + county.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "iu"), "").trim() : school;
+    const coverSize = cleanSchool.length > 50 ? 27 : 34;
     const main = (await zip.file("word/document.xml")!.async("string"))
+      .replace(/<w:r(?:\s[^>]*)?>(?:(?!<\/w:r>)[\s\S])*?<w:t(?:\s[^>]*)?>(__AEE_SCHOOL_CAPS__|RELATÓRIO)<\/w:t>(?:(?!<\/w:r>)[\s\S])*?<\/w:r>/gu,
+        (run, content: string) => run.replace(/(<w:sz(?:Cs)?\s+w:val=")\d+/gu, (_match, prefix: string) => prefix + (content === "RELATÓRIO" ? 26 : coverSize)))
+      .replace(/<w:highlight\b[^>]*\/>/gu, "")
       .replaceAll("__AEE_SCHOOL_CAPS__", () => xml(cleanSchool.toLocaleUpperCase("pt-PT")))
       .replaceAll("__AEE_COUNTY_CAPS__", () => xml(county.toLocaleUpperCase("pt-PT")))
-      .replace("<!--AEE_BODY-->", () => pages.flat().join(""));
+      .replace("<!--AEE_BODY-->", () => pages.flat().join("") + (annex.length ? p("Anexos", 1).element + annex.map(item => item.element).join("") : ""));
     zip.file("word/document.xml", main);
     zip.file("word/footer1.xml", (await zip.file("word/footer1.xml")!.async("string")).replaceAll("__AEE_SCHOOL__", () => xml(school)));
     zip.remove("aee-layout.json");

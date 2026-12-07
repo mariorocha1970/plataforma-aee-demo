@@ -300,6 +300,11 @@ td small { display: block; margin-top: 5px; color: #7c8983; font-size: 9px; }
 .report-layout aside { border: 1px solid #d7dfd6; border-radius: 15px; padding: 18px; background: #edf2e9; color: #46554e; font-size: 11px; }
 .report-layout aside ul { margin: 12px 0 0; padding-left: 17px; line-height: 1.8; }
 .report-layout textarea { min-height: 650px; padding: 24px; border-radius: 15px; font-family: Georgia, "Times New Roman", serif; font-size: 14px; line-height: 1.75; }
+.report-field-editor { padding: 18px; margin-bottom: 16px; border: 1px solid #d7dfd6; border-radius: 15px; background: #f5f8f3; }
+.report-field-editor .action-row { align-items: end; flex-wrap: wrap; }
+.report-field-editor select { max-width: min(100%, 460px); }
+.report-field-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; margin: 14px 0; }
+.report-field-comparison textarea { width: 100%; line-height: 1.55; }
 .prepared-file { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 14px 0; border: 1px solid #b9d1bf; border-radius: 12px; padding: 14px 16px; background: #eef6ef; }
 .prepared-file strong { color: #315541; font-size: 11px; }
 .prepared-file small { flex-basis: 100%; color: var(--muted); }

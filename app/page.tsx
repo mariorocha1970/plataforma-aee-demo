@@ -4,10 +4,12 @@ import { ChangeEvent, useEffect, useMemo, useState } from "react";
 import { normalizeAcronyms } from "./text-normalization";
 import { reportEvidencePacket } from "./report-evidence-packet";
 import { normalizeReportTypography, reviewReport, reportStructureIssues } from "./report-review";
+import { ReportFieldEditor } from "./report-field-editor";
+import { readFieldRevisions, type FieldRevisions } from "./report-field-revision";
 import { SchoolPicker, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.07-v40.5";
+const APP_BUILD = "2026.12.07-v40.6";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -2137,6 +2139,7 @@ export default function Home() {
   const [interviewAnalysisStatus, setInterviewAnalysisStatus] = useState("");
   const [interviewAnalyzing, setInterviewAnalyzing] = useState(false);
   const [report, setReport] = useState("");
+  const [fieldRevisions, setFieldRevisions] = useState<FieldRevisions>({});
   const [exportMetadata, setExportMetadata] = useState<Record<string, string>>({});
   const [metadataSchool, setMetadataSchool] = useState("");
   function updateReportMetadata(key: string, value: string) {
@@ -2235,11 +2238,13 @@ export default function Home() {
         if (data.fileAnalysis && typeof data.fileAnalysis === "object") setFileAnalysis(data.fileAnalysis);
         if (generatedContentIsCurrent) {
           if (typeof data.report === "string") setReport(data.report);
+          setFieldRevisions(readFieldRevisions(data.fieldRevisions));
           if (data.narratives && typeof data.narratives === "object") setNarratives(data.narratives);
           if (data.triangulationRevisions && typeof data.triangulationRevisions === "object") setTriangulationRevisions(data.triangulationRevisions);
           if (Array.isArray(data.conclusions)) setConclusions(data.conclusions);
         } else {
           setReport("");
+          setFieldRevisions({});
           setNarratives({});
           setTriangulationRevisions({});
           setConclusions([]);
@@ -2308,7 +2313,7 @@ export default function Home() {
   const validatedEvidenceCount = evidence.filter((record) => record.validated).length;
   const triangulationBatchCount = Math.max(1, Math.ceil(validatedEvidenceCount / 180));
 
-  const overviewSnapshot = () => ({ analysisEngineVersion: ANALYSIS_ENGINE_VERSION, overviewSchoolCode, schoolName, evidence, documentCandidates, statisticalRecords, statisticalTreatments, questionnaireComments, questionnaireReport, interviews, interviewCandidates, interviewQuestionDrafts, files, fileAnalysis, narratives, triangulationRevisions, report, conclusions, indicatorApplicability, lastUpdated, privacyReviews, privacyConfirmed, preparedDocuments, interviewText, changesPending });
+  const overviewSnapshot = () => ({ analysisEngineVersion: ANALYSIS_ENGINE_VERSION, overviewSchoolCode, schoolName, evidence, documentCandidates, statisticalRecords, statisticalTreatments, questionnaireComments, questionnaireReport, interviews, interviewCandidates, interviewQuestionDrafts, files, fileAnalysis, narratives, triangulationRevisions, report, fieldRevisions: report ? fieldRevisions : {}, conclusions, indicatorApplicability, lastUpdated, privacyReviews, privacyConfirmed, preparedDocuments, interviewText, changesPending });
   const legacyReportSnapshot = () => {
     if (simplifiedSchoolCode) {
       const old = JSON.parse(localStorage.getItem(MAIN_STORAGE_KEY) || "{}");
@@ -2328,7 +2333,7 @@ export default function Home() {
       .catch(() => setBackupStatus("Não foi possível guardar o relatório por escola. Use «Guardar esta escola» para tentar novamente."));
     // Gravar quando o relatório muda, sem gravar a cada alteração noutros campos.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageHydrated, overviewSchoolCode, report]);
+  }, [storageHydrated, overviewSchoolCode, report, fieldRevisions]);
   useEffect(() => {
     if (!storageHydrated || !simplifiedSchoolCode || (!simplifiedReports.alunos && !simplifiedReports.familias)) return;
     void writeSchoolWorkspace("simplified", simplifiedSchoolCode, simplifiedSnapshot())
@@ -2356,6 +2361,7 @@ export default function Home() {
     setPrivacyConfirmed(data.privacyConfirmed ?? []);
     setPreparedDocuments(data.preparedDocuments ?? []);
     setReport(data.report ?? "");
+    setFieldRevisions(readFieldRevisions(data.fieldRevisions));
     setNarratives(data.narratives ?? {});
     setTriangulationRevisions(data.triangulationRevisions ?? {});
     setConclusions(data.conclusions ?? []);
@@ -2548,6 +2554,7 @@ export default function Home() {
       setNarratives(generatedContentIsCurrent && data.narratives && typeof data.narratives === "object" ? data.narratives : {});
       setTriangulationRevisions(generatedContentIsCurrent && data.triangulationRevisions && typeof data.triangulationRevisions === "object" ? data.triangulationRevisions : {});
       setReport(generatedContentIsCurrent && typeof data.report === "string" ? data.report : "");
+      setFieldRevisions(generatedContentIsCurrent ? readFieldRevisions(data.fieldRevisions) : {});
       setConclusions(generatedContentIsCurrent && Array.isArray(data.conclusions) ? data.conclusions : []);
       setIndicatorApplicability(data.indicatorApplicability && typeof data.indicatorApplicability === "object" ? data.indicatorApplicability : {});
       setLastUpdated(typeof data.lastUpdated === "string" ? data.lastUpdated : "");
@@ -2680,6 +2687,7 @@ export default function Home() {
     setPrivacyConfirmed([]);
     setPreparedDocuments([]);
     setReport(emptyProcess.report);
+    setFieldRevisions({});
     setNarratives(emptyProcess.narratives);
     setTriangulationRevisions(emptyProcess.triangulationRevisions);
     setConclusions(emptyProcess.conclusions);
@@ -4861,13 +4869,25 @@ export default function Home() {
             </select></label>
             {reportMetadata.intercalaryReason && <label>Proposta · indique os domínios em causa, sem data para a avaliação<textarea rows={2} value={reportMetadata.intercalary || ""} onChange={event => updateReportMetadata("intercalary", event.target.value)}/></label>}
           </details>
+          {report.trim() && <ReportFieldEditor key={overviewSchoolCode || schoolName} report={report} fields={fields} history={fieldRevisions}
+            disabled={aiReportWriting || schoolSwitching}
+            onChange={(nextReport, section, revision) => {
+              setReport(nextReport);
+              setFieldRevisions(current => {
+                const next = { ...current };
+                if (revision) next[section] = revision; else delete next[section];
+                return next;
+              });
+              setChangesPending(true);
+              setExportStatus("");
+            }} />}
           <div className="report-layout">
             <aside><strong>Controlo de qualidade</strong>{review && <>
               {(review.structure.length + review.checks.length) > 0
                 ? <ul>{[...review.structure, ...review.checks].map(issue => <li key={issue}>{issue}</li>)}</ul>
                 : <p>A verificação automática não encontrou alertas.</p>}
               </>}<p>A equipa confirma a correspondência entre evidências, juízos e classificações.</p></aside>
-            <textarea value={report} onChange={(event) => setReport(event.target.value)} placeholder="Selecione “Gerar minuta” para produzir um texto organizado a partir das evidências atuais." aria-label="Minuta do relatório" />
+            <textarea value={report} onChange={(event) => { setReport(event.target.value); setChangesPending(true); }} placeholder="Selecione “Gerar minuta” para produzir um texto organizado a partir das evidências atuais." aria-label="Minuta do relatório" />
           </div>
         </section>; })()}
 

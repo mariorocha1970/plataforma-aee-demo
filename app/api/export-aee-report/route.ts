@@ -1,16 +1,24 @@
-import { AlignmentType, BorderStyle, Document, Footer, Header, PageNumber, Packer, Paragraph, Table, TableCell, TableRow, TextRun, WidthType } from "docx";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import JSZip from "jszip";
+import { normalizeAcronyms } from "../../text-normalization";
 
 export const runtime = "nodejs";
 const domains = ["Autoavaliação", "Liderança e gestão", "Prestação do serviço educativo", "Resultados"];
 const ratings = ["Excelente", "Muito bom", "Bom", "Suficiente", "Insuficiente", "Por definir"];
-const margin = { top: 1814, bottom: 1418, left: 1134, right: 1134, header: 567, footer: 397 };
 const maxPages = 13;
 // Reserva abaixo da altura útil A4 para diferenças de métricas entre leitores Word.
 const pageBudget = 12400;
 const bodyLine = 240;
 
-type Block = { element: Paragraph | Table; height: number; keepNext?: boolean };
+type Block = { element: string; height: number; keepNext?: boolean };
 type Conclusion = { domain: string; rating: string; strengths: string[]; improvements: string[] };
+type Layout = { body: string; title: string; intro: string; domain: string; field: string; scaleTitle: string; scale: string[]; tables: string[] };
+
+function xml(value: string) {
+  return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
 
 function measuredLines(text: string, capacity: number) {
   let lines = 1, remaining = capacity;
@@ -23,63 +31,48 @@ function measuredLines(text: string, capacity: number) {
   return lines;
 }
 
-function paragraph(text: string, level = 0): Block {
-  const size = [20, 28, 24, 22][level];
+function paragraph(layout: Layout, text: string, level = 0, donor?: string): Block {
   const line = [bodyLine, 400, 340, 310][level];
   const after = level ? 120 : 100;
   return {
-    element: new Paragraph({
-      children: [new TextRun({ text, font: "Tahoma", size, bold: level === 1 || level === 2, color: level === 3 ? "595959" : level ? "808080" : "000000" })],
-      alignment: level ? AlignmentType.LEFT : AlignmentType.JUSTIFIED,
-      spacing: { line, lineRule: "exact", before: level ? 90 : 0, after },
-      keepNext: Boolean(level), keepLines: true,
-    }),
+    element: (donor ?? [layout.body, layout.title, layout.domain, layout.field][level]).replace("__AEE_TEXT__", () => xml(text)),
     height: measuredLines(text, [85, 48, 56, 64][level]) * line + after + (level ? 90 : 0),
     keepNext: Boolean(level),
   };
 }
 
-function summaryTable(label: string, rows: { name: string; lines: string[] }[]): Block {
-  const widths = [2350, 7288];
-  const border = { style: BorderStyle.SINGLE, size: 4, color: "D5D5D5" };
+function summaryTable(layout: Layout, label: string, rows: { name: string; lines: string[] }[]): Block {
   const all = [{ name: "Domínio", lines: [label] }, ...rows];
+  const index = ["Classificação", "Pontos fortes", "Áreas de melhoria"].indexOf(label);
+  let rowIndex = -1;
   return {
-    element: new Table({
-      width: { size: 9638, type: WidthType.DXA }, columnWidths: widths, layout: "fixed",
-      borders: { top: border, bottom: border, left: border, right: border, insideHorizontal: border, insideVertical: border },
-      rows: all.map(({ name, lines }, index) => new TableRow({
-        cantSplit: true, tableHeader: index === 0,
-        children: [[name], lines].map((texts, column) => new TableCell({
-          width: { size: widths[column], type: WidthType.DXA }, margins: { top: 75, bottom: 75, left: 90, right: 90 },
-          shading: { fill: index === 0 ? "D9D9D9" : column === 0 ? "F0F0F0" : "FFFFFF" },
-          children: texts.map((text) => new Paragraph({
-            children: [new TextRun({ text, font: "Tahoma", size: 20, bold: index === 0 || column === 0 })],
-            spacing: { line: bodyLine, lineRule: "exact", after: 55 },
-            keepNext: index < all.length - 1, keepLines: true,
-          })),
-        })),
-      })),
+    element: layout.tables[index].replace(/<w:tr(?:\s[^>]*)?>[\s\S]*?<\/w:tr>/g, (row) => {
+      if (++rowIndex === 0) return row;
+      const content = rows.find((item) => item.name === domains[rowIndex - 1]);
+      if (!content) return "";
+      return row.replace(/<w:p(?:\s[^>]*)?>(?:(?!<\/w:p>)[\s\S])*<\/w:p>/g, (part) => part.includes("__AEE_CELL__")
+        ? content.lines.map((text) => part.replace("__AEE_CELL__", () => xml(text))).join("") : part);
     }),
     height: 100 + all.reduce((sum, row) => sum + 190 + Math.max(measuredLines(row.name, 17) * bodyLine + 55, row.lines.reduce((h, text) => h + measuredLines(text, 56) * bodyLine + 55, 0)), 0),
   };
 }
 
-function summaryTables(label: string, rows: { name: string; lines: string[] }[]) {
+function summaryTables(layout: Layout, label: string, rows: { name: string; lines: string[] }[]) {
   const tables: Block[] = [];
   let batch: typeof rows = [];
   for (const row of rows) {
-    if (batch.length && summaryTable(label, [...batch, row]).height > pageBudget - 1600) {
-      tables.push(summaryTable(label, batch));
+    if (batch.length && summaryTable(layout, label, [...batch, row]).height > pageBudget - 1600) {
+      tables.push(summaryTable(layout, label, batch));
       batch = [];
     }
     batch.push(row);
   }
-  if (batch.length) tables.push(summaryTable(label, batch));
+  if (batch.length) tables.push(summaryTable(layout, label, batch));
   return tables;
 }
 
 function paginate(blocks: Block[]) {
-  const pages: (Paragraph | Table)[][] = [[]];
+  const pages: string[][] = [[]];
   let used = 0;
   for (let i = 0; i < blocks.length; i++) {
     let end = i;
@@ -112,39 +105,39 @@ export async function POST(request: Request) {
   const start = report.search(/^\s*5\.1\s*[—–.\-:]?\s*Autoavaliação\b/imu);
   if (start < 0) return new Response("A minuta não contém a secção 5.1 — Autoavaliação. Gere ou reveja a minuta antes de exportar.", { status: 422 });
   const narrative = report.slice(start).split(/^\s*(?:NOTA DE CONTROLO\s*$|6\.\s+Proposta de avaliação intercalar\b)/imu)[0];
-  const blocks: Block[] = [
-    paragraph("1. Introdução", 1),
-    paragraph(`O presente projeto de relatório apresenta os resultados da Avaliação Externa das Escolas relativos a ${school}. Os juízos e as classificações ficam sujeitos à apreciação e validação da equipa de avaliação.`),
-    paragraph("Escala de avaliação", 3),
-    paragraph("Os quatro domínios são apreciados segundo a escala: Excelente, Muito bom, Bom, Suficiente e Insuficiente."),
-    paragraph("2. Quadro-resumo das classificações", 1),
-    summaryTable("Classificação", conclusions.map((item) => ({ name: item.domain, lines: [item.rating] }))),
-    paragraph("3. Pontos fortes", 1),
-    ...summaryTables("Pontos fortes", conclusions.map((item) => ({ name: item.domain, lines: item.strengths.length ? item.strengths.map((text) => "▪ " + text) : ["Por validar pela equipa."] }))),
-    paragraph("4. Áreas de melhoria", 1),
-    ...summaryTables("Áreas de melhoria", conclusions.map((item) => ({ name: item.domain, lines: item.improvements.length ? item.improvements.map((text) => "▪ " + text) : ["Por validar pela equipa."] }))),
-    paragraph("5. Juízos avaliativos", 1),
-    ...narrative.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).map((line) =>
-      /^5\.\d\.\d\b/u.test(line) ? paragraph(line, 3) : /^5\.\d\b/u.test(line) ? paragraph(line, 2) : paragraph(line)),
-    paragraph("6. Proposta de avaliação intercalar", 1),
-    paragraph("Proposta a apreciar pela equipa de avaliação, após validação dos juízos e da documentação de suporte."),
-  ];
   try {
+    const template = await readFile(join(process.cwd(), "templates", "modelo-relatorio-igec.docx"));
+    const zip = await JSZip.loadAsync(template);
+    const layout: Layout = JSON.parse(await zip.file("aee-layout.json")!.async("string"));
+    const p = (text: string, level = 0, donor?: string) => paragraph(layout, text, level, donor);
+    const blocks: Block[] = [
+      p("1. Introdução", 1, layout.intro),
+      p(`O presente projeto de relatório apresenta os resultados da avaliação externa da unidade orgânica «${school}». Os juízos e as classificações ficam sujeitos à apreciação e validação da equipa de avaliação.`),
+      p("Escala de avaliação", 3, layout.scaleTitle),
+      ...layout.scale.map((element) => ({ element, height: 900 })),
+      p("2. Quadro-resumo das classificações", 1),
+      summaryTable(layout, "Classificação", conclusions.map((item) => ({ name: item.domain, lines: [item.rating] }))),
+      p("3. Pontos fortes", 1),
+      ...summaryTables(layout, "Pontos fortes", conclusions.map((item) => ({ name: item.domain, lines: item.strengths.length ? item.strengths : ["Por validar pela equipa."] }))),
+      p("4. Áreas de melhoria", 1),
+      ...summaryTables(layout, "Áreas de melhoria", conclusions.map((item) => ({ name: item.domain, lines: item.improvements.length ? item.improvements : ["Por validar pela equipa."] }))),
+      p("5. Juízos avaliativos", 1),
+      ...normalizeAcronyms(narrative).split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).map((line) =>
+        /^5\.\d\.\d\b/u.test(line) ? p(line.replace(/^5\.\d\.\d[.\s–—:-]+/u, ""), 3) : /^5\.\d\b/u.test(line) ? p(line, 2) : p(line)),
+      p("6. Proposta de avaliação intercalar", 1),
+      p("Proposta a apreciar pela equipa de avaliação, após validação dos juízos e da documentação de suporte."),
+    ];
     const pages = paginate(blocks);
-    const header = new Header({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: "Avaliação Externa das Escolas", font: "Tahoma", size: 20, color: "808080" })] })] });
-    const footer = new Footer({ children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: school, font: "Tahoma", size: 18 })] }), new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ children: [PageNumber.CURRENT], font: "Tahoma", size: 18 })] })] });
-    const page = { size: { width: 11906, height: 16838 }, margin };
-    const doc = new Document({
-      title: `Projeto de Relatório AEE — ${school}`,
-      sections: [{ properties: { page }, children: [
-        new Paragraph({ spacing: { before: 1500, after: 160 }, children: [new TextRun({ text: "AVALIAÇÃO EXTERNA DAS ESCOLAS", size: 32, color: "808080", font: "Tahoma", bold: true })] }),
-        new Paragraph({ spacing: { after: 160 }, children: [new TextRun({ text: "PROJETO DE RELATÓRIO", size: 44, font: "Tahoma", bold: true })] }),
-        new Paragraph({ spacing: { after: 400 }, children: [new TextRun({ text: school, size: 32, font: "Tahoma", bold: true })] }),
-        new Paragraph({ children: [new TextRun({ text: "[Inserir imagem da capa]", size: 20, font: "Tahoma", color: "808080" })] }),
-      ] }, { properties: { page }, headers: { default: header }, footers: { default: footer },
-        children: pages.flatMap((entries, i) => i ? [new Paragraph({ pageBreakBefore: true, spacing: { before: 0, after: 0, line: 20, lineRule: "exact" } }), ...entries] : entries) }],
-    });
-    const file = (await Packer.toBlob(doc));
+    const county = typeof data.county === "string" ? data.county.trim().slice(0, 100) : "";
+    const cleanSchool = county ? school.replace(new RegExp("[,–—-]\\s*" + county.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "iu"), "").trim() : school;
+    const main = (await zip.file("word/document.xml")!.async("string"))
+      .replaceAll("__AEE_SCHOOL_CAPS__", () => xml(cleanSchool.toLocaleUpperCase("pt-PT")))
+      .replaceAll("__AEE_COUNTY_CAPS__", () => xml(county.toLocaleUpperCase("pt-PT")))
+      .replace("<!--AEE_BODY-->", () => pages.flat().join(""));
+    zip.file("word/document.xml", main);
+    zip.file("word/footer1.xml", (await zip.file("word/footer1.xml")!.async("string")).replaceAll("__AEE_SCHOOL__", () => xml(school)));
+    zip.remove("aee-layout.json");
+    const file = new Blob([await zip.generateAsync({ type: "arraybuffer", compression: "DEFLATE" })]);
     return new Response(await file.arrayBuffer(), { headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       "Content-Disposition": 'attachment; filename="Projeto-Relatorio-AEE.docx"',

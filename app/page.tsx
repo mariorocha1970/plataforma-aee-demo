@@ -5,7 +5,7 @@ import { normalizeAcronyms } from "./text-normalization";
 import { SchoolPicker, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.07-v40.1";
+const APP_BUILD = "2026.12.07-v40.2";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -3775,6 +3775,10 @@ export default function Home() {
   }
 
   async function improveReportWithAi() {
+    if (!overviewSchoolCode || !overviewSchool) {
+      setExportStatus("Na Visão Geral, selecione a escola e associe primeiro o processo ativo ao código correto.");
+      return;
+    }
     const completedNarratives = preserveReviewedNarratives(evidence, narratives, indicatorApplicability);
     const comparisons = academicComparisonsFromMatrixTreatments(evidence, statisticalTreatments, statisticalRecords);
     const academicRecords = evidence.filter((record) => record.fieldId === "res-acad" && record.validated);
@@ -3794,9 +3798,17 @@ export default function Home() {
     const usable = fields.filter((field) => completedNarratives[field.id]?.trim()).map((field) => ({
       section: field.section, domain: field.domain, name: field.name, narrative: completedNarratives[field.id].trim(),
       diagnostic: fieldDiagnostic(field, evidence.filter((record) => record.fieldId === field.id && record.validated), indicatorApplicability),
+      evidence: evidence.filter((record) => record.fieldId === field.id && record.validated).map((record) => ({
+        claim: record.claim, source: record.source, sourceType: record.sourceType, status: record.status, strength: record.strength,
+      })),
     }));
     if (!usable.length) {
       setExportStatus("Valide e reveja primeiro as narrativas da triangulação.");
+      return;
+    }
+    const domainJudgments = conclusions.map(({ domain, rating, rationale, evidenceSupport, ratingLocked, strengths, improvements }) => ({ domain, rating, rationale, evidenceSupport, ratingLocked, strengths, improvements }));
+    if (JSON.stringify({ usable, domainJudgments, localDraft }).length > 450_000) {
+      setExportStatus("O processo excede o limite de redação numa chamada. Sintetize evidências repetidas na Matriz; não foram excluídos dados automaticamente.");
       return;
     }
     if (!window.confirm("Esta operação utiliza IA e faz 1 chamada à API para aprimorar a redação integral do relatório. Pretende continuar?")) return;
@@ -3809,7 +3821,8 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          schoolName,
+          schoolName: overviewSchool.name,
+          domainJudgments,
           narratives: usable,
           localDraft,
           mandatoryAcademicComparisons: comparisons,
@@ -3862,9 +3875,29 @@ export default function Home() {
     openExportCenter(content, "relatorio-tratamento-estatistico-aee", "docx", setStatisticalStatus);
   }
 
-  function downloadReport() {
+  async function downloadReport() {
     if (!report) return;
-    openExportCenter(report, "minuta-relatorio-aee", "docx", setExportStatus);
+    if (!overviewSchoolCode || !overviewSchool) {
+      setExportStatus("Na Visão Geral, associe o trabalho à escola correta antes de exportar o relatório IGEC.");
+      return;
+    }
+    setAiReportWriting(true);
+    setExportStatus("A preparar o Word no modelo IGEC…");
+    try {
+      const response = await fetch("/api/export-aee-report", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ school: overviewSchool.name, report, conclusions }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url; link.download = `Projeto-Relatorio-AEE-${overviewSchoolCode}.docx`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+      setExportStatus("Word exportado para a escola da Visão Geral. Reveja o projeto e insira a imagem na capa, se pretendido.");
+    } catch (error) {
+      setExportStatus(error instanceof Error ? error.message : "Não foi possível compor o Word.");
+    } finally { setAiReportWriting(false); }
   }
 
   function downloadReportText() {
@@ -4801,7 +4834,7 @@ export default function Home() {
         </section>}
 
         {view === "relatorio" && <section className="view">
-          <div className="page-heading"><div><p className="eyebrow">Agente 7 · Redação avaliativa</p><h2>Minuta do relatório</h2><p>Gere primeiro a minuta local sem custo. O aprimoramento por IA é opcional e usa uma única chamada para o relatório completo.</p></div><div className="action-row"><button className="button secondary" onClick={generateReport}>Gerar minuta local · sem API</button><button className="button primary" disabled={aiReportWriting} onClick={improveReportWithAi}>{aiReportWriting ? "A aprimorar…" : "Aprimorar com IA · 1 chamada"}</button><button className="button secondary" disabled={!report} onClick={downloadReport}>Guardar Word (.docx)</button><button className="button secondary" disabled={!report} onClick={downloadReportText}>Guardar texto (.txt)</button></div></div>
+          <div className="page-heading"><div><p className="eyebrow">Agente 7 · Redação avaliativa</p><h2>Projeto de relatório AEE</h2><p>Escola da Visão Geral: <strong>{overviewSchool?.name || "por associar"}</strong>. Reveja as menções e os juízos antes de exportar. O aprimoramento por IA é opcional.</p></div><div className="action-row"><button className="button secondary" disabled={aiReportWriting} onClick={generateReport}>Gerar minuta local · sem API</button><button className="button primary" disabled={aiReportWriting} onClick={improveReportWithAi}>{aiReportWriting ? "A processar…" : "Aprimorar com IA · 1 chamada"}</button><button className="button secondary" disabled={!report || aiReportWriting} onClick={downloadReport}>Descarregar Word · modelo IGEC</button><button className="button secondary" disabled={!report} onClick={downloadReportText}>Guardar texto (.txt)</button></div></div>
           {exportStatus && <div className="export-status" role="status">{exportStatus}</div>}
           <div className="report-layout">
             <aside><strong>Controlo de qualidade</strong><ul><li>Estrutura 5.1–5.4 preservada</li><li>Texto contínuo em cada campo</li><li>Interpretação revista na triangulação preservada</li><li>Sem nomes de documentos ou páginas no corpo</li><li>Distinção entre prática, resultado e impacto</li><li>Validação humana obrigatória</li></ul></aside>

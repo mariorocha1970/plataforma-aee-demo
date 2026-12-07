@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 export type CatalogSchool = { code: string; name: string; county: string; aliases: string[] };
-type Area = "overview" | "simplified";
+type Area = "overview" | "simplified" | "homologated";
 
 export function schoolSearchKey(value: string) {
   return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();

@@ -5,11 +5,12 @@ import { normalizeAcronyms } from "./text-normalization";
 import { reportEvidencePacket } from "./report-evidence-packet";
 import { normalizeReportTypography, reviewReport, reportStructureIssues } from "./report-review";
 import { ReportFieldEditor } from "./report-field-editor";
-import { preserveProtectedReportFields, protectedReportFields, readFieldRevisions, type FieldRevisions } from "./report-field-revision";
+import { preserveProtectedReportFields, protectedReportFields, readFieldRevisions, reportField, type FieldRevisions } from "./report-field-revision";
+import { extractHomologatedFields, type HomologatedReport } from "./homologated-report";
 import { SchoolPicker, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.07-v40.7";
+const APP_BUILD = "2026.12.07-v40.9";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -2139,6 +2140,20 @@ export default function Home() {
   const [interviewAnalysisStatus, setInterviewAnalysisStatus] = useState("");
   const [interviewAnalyzing, setInterviewAnalyzing] = useState(false);
   const [report, setReport] = useState("");
+  const [homologated, setHomologated] = useState<HomologatedReport | null>(null);
+  const [homologatedPreview, setHomologatedPreview] = useState<{ schoolCode: string; document: HomologatedReport } | null>(null);
+  const [homologating, setHomologating] = useState(false);
+  const [homologatedReadFailed, setHomologatedReadFailed] = useState(false);
+  const reportLocked = Boolean(homologated || homologatedPreview || homologating || homologatedReadFailed);
+  function applyHomologated(value: HomologatedReport | null) {
+    setHomologated(value);
+    if (!value) return;
+    setReport(value.report);
+    setNarratives(value.narratives);
+    setConclusions(value.conclusions);
+    setFieldRevisions({});
+    setChangesPending(false);
+  }
   const [fieldRevisions, setFieldRevisions] = useState<FieldRevisions>({});
   const [includeAcceptedAiFields, setIncludeAcceptedAiFields] = useState(false);
   const [exportMetadata, setExportMetadata] = useState<Record<string, string>>({});
@@ -2213,7 +2228,8 @@ export default function Home() {
       setStorageHydrated(true);
       return;
     }
-    const timer = window.setTimeout(() => {
+    let active = true;
+    const timer = window.setTimeout(async () => {
       try {
         const data = JSON.parse(stored);
         if (typeof data.overviewSchoolCode === "string") setOverviewSchoolCode(data.overviewSchoolCode);
@@ -2266,13 +2282,24 @@ export default function Home() {
         if (Array.isArray(data.privacyReviews)) setPrivacyReviews(data.privacyReviews);
         if (Array.isArray(data.privacyConfirmed)) setPrivacyConfirmed(data.privacyConfirmed);
         if (Array.isArray(data.preparedDocuments)) setPreparedDocuments(data.preparedDocuments);
+        if (typeof data.overviewSchoolCode === "string" && data.overviewSchoolCode) {
+          try {
+            const final = await readSchoolWorkspace<HomologatedReport>("homologated", data.overviewSchoolCode);
+            if (active) applyHomologated(final ?? null);
+          } catch {
+            if (active) {
+              setHomologatedReadFailed(true);
+              setBackupStatus("Não foi possível verificar se o relatório está homologado. A edição foi bloqueada; reabra a escola ou recarregue a página.");
+            }
+          }
+        }
       } catch {
         setBackupStatus("Não foi possível restaurar automaticamente os dados guardados. O original foi preservado; exporte uma cópia antes de continuar.");
       } finally {
-        setStorageHydrated(true);
+        if (active) setStorageHydrated(true);
       }
     }, 0);
-    return () => window.clearTimeout(timer);
+    return () => { active = false; window.clearTimeout(timer); };
   }, []);
 
   const visibleEvidence = useMemo(() => evidence.filter((record) => {
@@ -2346,7 +2373,7 @@ export default function Home() {
       .catch(() => setSimplifiedStatus("Não foi possível guardar os relatórios por escola. Use «Guardar esta escola» para tentar novamente."));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageHydrated, simplifiedSchoolCode, simplifiedReports]);
-  const overviewBusy = Boolean(updating || aiTriangulatingField || aiTriangulatingAll || aiReportWriting || aiConclusionsWriting || interviewAnalyzing || interviewQuestionsGenerating || aiSuggestingIndicators || preparedDocuments.some((document) => document.status === "A analisar"));
+  const overviewBusy = Boolean(homologating || updating || aiTriangulatingField || aiTriangulatingAll || aiReportWriting || aiConclusionsWriting || interviewAnalyzing || interviewQuestionsGenerating || aiSuggestingIndicators || preparedDocuments.some((document) => document.status === "A analisar"));
 
   function applyOverview(data: Partial<ReturnType<typeof overviewSnapshot>>, school: CatalogSchool) {
     setOverviewSchoolCode(school.code);
@@ -2385,10 +2412,11 @@ export default function Home() {
   }
 
   async function openOverviewSchool(school: CatalogSchool, link = false) {
-    if (!storageHydrated || schoolSwitching || overviewBusy || school.code === overviewSchoolCode) return;
+    if (!storageHydrated || schoolSwitching || overviewBusy || (school.code === overviewSchoolCode && !homologatedReadFailed)) return;
     setSchoolSwitching(true);
     try {
       const existing = await readSchoolWorkspace<ReturnType<typeof overviewSnapshot>>("overview", school.code);
+      const final = await readSchoolWorkspace<HomologatedReport>("homologated", school.code);
       if (link && existing) throw new Error("Já existe trabalho guardado neste código. Abra a escola sem substituir o que está guardado.");
       const current = overviewSnapshot();
       const sameName = schoolNameMatches(schoolName, school);
@@ -2403,6 +2431,9 @@ export default function Home() {
       await writeSchoolWorkspace("overview", school.code, next);
       localStorage.setItem(MAIN_STORAGE_KEY, JSON.stringify({ ...legacyReportSnapshot(), ...next }));
       applyOverview(next, school);
+      setHomologatedPreview(null);
+      setHomologatedReadFailed(false);
+      applyHomologated(final ?? null);
       setBackupStatus(`Processo aberto: ${school.name}.`);
     } catch (error) {
       setBackupStatus(error instanceof Error ? error.message : "Não foi possível abrir a escola. O processo aberto foi mantido.");
@@ -2510,6 +2541,7 @@ export default function Home() {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    if (overviewBusy || reportLocked) return;
     if (file.size > 25 * 1024 * 1024) {
       setBackupStatus("O ficheiro excede o limite de 25 MB.");
       return;
@@ -2525,6 +2557,7 @@ export default function Home() {
       if (overviewSchoolCode) await writeSchoolWorkspace("overview", overviewSchoolCode, overviewSnapshot());
       const legacy = simplifiedSchoolCode ? legacyReportSnapshot() : {};
       setOverviewSchoolCode("");
+      setHomologated(null);
       setSchoolName(typeof data.schoolName === "string" ? data.schoolName : "Nova escola");
       setEvidence(data.evidence);
       setDocumentCandidates(data.documentCandidates);
@@ -2577,6 +2610,7 @@ export default function Home() {
   }
 
   async function updateAnalysis() {
+    if (reportLocked) { setBackupStatus("Este relatório só pode ser atualizado pelo carregamento de um novo Word homologado."); return; }
     if (!storageHydrated) {
       setBackupStatus("A atualização foi bloqueada: a plataforma ainda está a restaurar os dados guardados neste navegador.");
       return;
@@ -2622,6 +2656,7 @@ export default function Home() {
   }
 
   async function restoreAutomaticRecovery() {
+    if (reportLocked) { setBackupStatus("A reposição de uma minuta não pode substituir um relatório homologado."); return; }
     try {
       const snapshot = await latestAutomaticRecoveryPoint();
       if (!snapshot) {
@@ -2641,6 +2676,7 @@ export default function Home() {
   }
 
   async function resetProcess() {
+    if (overviewBusy || homologatedReadFailed) return;
     try {
       await createAutomaticRecoveryPoint("Antes de reiniciar o processo");
       if (overviewSchoolCode) await writeSchoolWorkspace("overview", overviewSchoolCode, overviewSnapshot());
@@ -2673,6 +2709,8 @@ export default function Home() {
     };
     setSchoolName(emptyProcess.schoolName);
     setOverviewSchoolCode("");
+    setHomologated(null);
+    setHomologatedPreview(null);
     setEvidence(emptyProcess.evidence);
     setDocumentCandidates(emptyProcess.documentCandidates);
     setSelectedCandidates([]);
@@ -3505,6 +3543,7 @@ export default function Home() {
   }
 
   function generateReport() {
+    if (reportLocked) return;
     const completedNarratives = preserveReviewedNarratives(evidence, narratives, indicatorApplicability);
     const comparisons = academicComparisonsFromMatrixTreatments(evidence, statisticalTreatments, statisticalRecords);
     const academicRecords = evidence.filter((record) => record.fieldId === "res-acad" && record.validated);
@@ -3792,6 +3831,7 @@ export default function Home() {
   }
 
   async function improveReportWithAi() {
+    if (reportLocked) return;
     if (!overviewSchoolCode || !overviewSchool) {
       setExportStatus("Na Visão Geral, selecione a escola e associe primeiro o processo ativo ao código correto.");
       return;
@@ -3918,6 +3958,13 @@ export default function Home() {
   }
 
   async function downloadReport() {
+    if (homologated) {
+      const url = URL.createObjectURL(homologated.file);
+      const link = document.createElement("a");
+      link.href = url; link.download = homologated.name; link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
     if (!report) return;
     if (!overviewSchoolCode || !overviewSchool) {
       setExportStatus("Na Visão Geral, associe o trabalho à escola correta antes de exportar o relatório IGEC.");
@@ -3941,6 +3988,60 @@ export default function Home() {
     } catch (error) {
       setExportStatus(error instanceof Error ? error.message : "Não foi possível compor o Word.");
     } finally { setAiReportWriting(false); }
+  }
+
+  async function uploadHomologated(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !overviewSchool || !overviewSchoolCode || overviewBusy || schoolSwitching || !storageHydrated || homologatedReadFailed) return;
+    if (!/\.docx$/iu.test(file.name) || !file.size || file.size > 20 * 1024 * 1024) {
+      setExportStatus("Seleciona um relatório Word (.docx) até 20 MB."); return;
+    }
+    setHomologating(true);
+    setExportStatus("A ler e validar o relatório final neste navegador…");
+    try {
+      const text = (await extractFile(file)).map(chunk => chunk.text).join("\n\n");
+      const structure = await extractValidatedReportStructure(file, text);
+      if (!schoolNameMatches(structure.metadata?.school ?? "", overviewSchool)) {
+        throw new Error("Não foi possível confirmar que o documento pertence à escola atualmente aberta.");
+      }
+      const extracted = extractHomologatedFields(text, fields, structure);
+      const document: HomologatedReport = { ...extracted, file, name: file.name, importedAt: new Date().toISOString() };
+      setHomologatedPreview({ schoolCode: overviewSchoolCode, document });
+      setExportStatus("Os 12 campos e os quadros foram reconhecidos. Nenhum dado foi alterado.");
+    } catch (error) {
+      setExportStatus(`${error instanceof Error ? error.message : "Não foi possível validar o documento."} Nenhuma versão foi substituída.`);
+    } finally { setHomologating(false); }
+  }
+
+  async function applyHomologatedPreview(close: boolean) {
+    const preview = homologatedPreview;
+    if (!preview || !overviewSchoolCode || preview.schoolCode !== overviewSchoolCode || overviewBusy || schoolSwitching || homologatedReadFailed || (!close && homologated)) return;
+    setHomologating(true);
+    try {
+      const final = { ...preview.document, importedAt: new Date().toISOString() };
+      if (close) {
+        await writeSchoolWorkspace("homologated", overviewSchoolCode, final);
+        applyHomologated(final);
+      } else {
+        // A importação para minuta não cria nem substitui um arquivo homologado.
+        if (await readSchoolWorkspace<HomologatedReport>("homologated", overviewSchoolCode)) {
+          throw new Error("Já existe uma versão fechada para esta escola. Só é possível substituí-la por outro relatório fechado.");
+        }
+        await createAutomaticRecoveryPoint("Antes de aplicar o Word à minuta");
+        setReport(final.report);
+        setNarratives(final.narratives);
+        setConclusions(final.conclusions.map(item => ({ ...item, ratingLocked: false,
+          rationale: "Classificação importada do Word; esta minuta permanece editável." })));
+        setFieldRevisions({});
+        setChangesPending(true);
+      }
+      setHomologatedPreview(null);
+      setExportStatus(close ? "Relatório homologado guardado neste navegador. A edição está bloqueada."
+        : "Os 12 campos e os quadros foram aplicados. A minuta continua editável e não foi marcada como homologada.");
+    } catch (error) {
+      setExportStatus(`${error instanceof Error ? error.message : "Não foi possível aplicar a importação."} A versão existente foi mantida.`);
+    } finally { setHomologating(false); }
   }
 
   function downloadReportText() {
@@ -4452,7 +4553,8 @@ export default function Home() {
         </div>
         <nav aria-label="Fluxo de trabalho">
           {nav.map((item) => (
-            <button key={item.id} className={view === item.id ? "nav-item active" : "nav-item"} onClick={() => setView(item.id)}>
+            <button key={item.id} className={view === item.id ? "nav-item active" : "nav-item"}
+              disabled={(!storageHydrated || reportLocked) && !["visao", "relatorio", "simplificados"].includes(item.id)} onClick={() => setView(item.id)}>
               <span>{item.step}</span>{item.label}
             </button>
           ))}
@@ -4480,13 +4582,13 @@ export default function Home() {
               <small>{changesPending ? "Triangulação automática" : "Última atualização"}</small>
               <strong>{changesPending ? "Minuta por atualizar" : lastUpdated || "Ainda não efetuada"}</strong>
             </div>
-            <button className="button update-button" disabled={!storageHydrated || updating} onClick={updateAnalysis} aria-live="polite">{!storageHydrated ? "A restaurar dados…" : updating ? "A atualizar…" : "Atualizar análise"}</button>
+            <button className="button update-button" disabled={!storageHydrated || updating || reportLocked} onClick={updateAnalysis} aria-live="polite">{!storageHydrated ? "A restaurar dados…" : homologated ? "Relatório fechado" : updating ? "A atualizar…" : "Atualizar análise"}</button>
             <button className="button secondary" disabled={!storageHydrated} onClick={saveLocal}>{saved ? "Guardado" : "Guardar localmente"}</button>
             <button className="button secondary" onClick={exportBackup}>Exportar cópia</button>
-            <label className="button secondary" htmlFor="import-backup">Importar cópia</label>
-            <input id="import-backup" type="file" accept="application/json,.json" onChange={importBackup} hidden />
-            <button className="button secondary" onClick={restoreAutomaticRecovery}>Restaurar anterior</button>
-            <button className="button danger-ghost" onClick={() => setShowResetConfirm(true)}>Novo processo</button></>}
+            {!reportLocked && <label className="button secondary" htmlFor="import-backup">Importar cópia</label>}
+            <input id="import-backup" type="file" accept="application/json,.json" disabled={reportLocked} onChange={importBackup} hidden />
+            <button className="button secondary" disabled={reportLocked} onClick={restoreAutomaticRecovery}>Restaurar anterior</button>
+            <button className="button danger-ghost" disabled={homologating} onClick={() => setShowResetConfirm(true)}>Novo processo</button></>}
           </div>
         </header>
 
@@ -4508,7 +4610,9 @@ export default function Home() {
               <p className="eyebrow">Quadro de referência carregado</p>
               <h2>Da fonte ao juízo, com rastreabilidade.</h2>
               <p>A plataforma organiza o trabalho pelos quatro domínios e doze campos de análise do referencial fornecido, mantendo separadas evidência, inferência e avaliação.</p>
-              <div className="action-row"><button className="button primary" onClick={() => setView(privacyReviews.length ? "privacidade" : documentCandidates.length ? "analise" : "evidencias")}>{privacyReviews.length ? "Validar privacidade" : documentCandidates.length ? "Rever análise documental" : "Abrir matriz de evidências"}</button><button className="button ghost" onClick={generateReport}>Gerar minuta</button></div>
+              <div className="action-row">{reportLocked
+                ? <button className="button primary" onClick={() => setView("relatorio")}>Consultar relatório</button>
+                : <><button className="button primary" onClick={() => setView(privacyReviews.length ? "privacidade" : documentCandidates.length ? "analise" : "evidencias")}>{privacyReviews.length ? "Validar privacidade" : documentCandidates.length ? "Rever análise documental" : "Abrir matriz de evidências"}</button><button className="button ghost" onClick={generateReport}>Gerar minuta</button></>}</div>
             </div>
             <div className="progress-panel">
               <span className="progress-value">{Math.round(indicatorCoverage)}%</span>
@@ -4525,7 +4629,7 @@ export default function Home() {
             <article className={pendingCount ? "warning" : ""}><span>Por validar</span><strong>{pendingCount}</strong><small>propostas que ainda não são evidência validada</small></article>
           </div>
 
-          {pendingCount > 0 && <section className="ethics-panel" aria-labelledby="pending-title">
+          {!reportLocked && storageHydrated && pendingCount > 0 && <section className="ethics-panel" aria-labelledby="pending-title">
             <div className="ethics-intro">
               <p className="eyebrow">Trabalho por concluir</p>
               <h3 id="pending-title">O que falta validar</h3>
@@ -4877,10 +4981,57 @@ export default function Home() {
         </section>}
 
         {view === "relatorio" && (() => {
+          if (homologatedPreview?.schoolCode === overviewSchoolCode) {
+            const preview = homologatedPreview.document;
+            return <section className="view">
+              <div className="page-heading"><div><p className="eyebrow">Importação por confirmar</p><h2>Validar os 12 campos em conjunto</h2>
+                <p>{preview.name} · Consulta opcional dos campos. A versão atual só muda depois de aplicares a importação.</p></div></div>
+              {exportStatus && <div className="export-status" role="status">{exportStatus}</div>}
+              <div className="action-row">
+                <button className="button primary" disabled={homologating} onClick={() => void applyHomologatedPreview(true)}>Validar e fechar relatório</button>
+                {!homologated && <button className="button secondary" disabled={homologating} onClick={() => void applyHomologatedPreview(false)}>Aplicar sem fechar</button>}
+                <button className="button secondary" disabled={homologating} onClick={() => {
+                  setHomologatedPreview(null); setExportStatus("Importação descartada. A versão anterior não foi alterada.");
+                }}>Descartar importação</button>
+              </div>
+              {homologated && <p>Já existe uma versão fechada: a nova importação só a pode substituir como relatório homologado.</p>}
+              {preview.conclusions.map(item => <details className="narrative-guidance" key={item.domain}><summary>{item.domain} · {item.rating}</summary>
+                <p><b>Pontos fortes</b></p><ul>{item.strengths.map((text, index) => <li key={index}>{text}</li>)}</ul>
+                <p><b>Áreas de melhoria</b></p>{item.improvements.length ? <ul>{item.improvements.map((text, index) => <li key={index}>{text}</li>)}</ul> : <p>Nenhuma indicada.</p>}
+              </details>)}
+              {fields.map(field => <details className="narrative-guidance" key={field.id}><summary>{field.section} · {field.name}</summary>
+                <div className="report-field-comparison">
+                  <div><b>Texto atual</b><p style={{whiteSpace: "pre-wrap"}}>{reportField(report, field.section)?.text || "Sem texto na minuta."}</p></div>
+                  <div><b>Texto extraído</b><p style={{whiteSpace: "pre-wrap"}}>{preview.narratives[field.id]}</p></div>
+                </div>
+              </details>)}
+            </section>;
+          }
+          const upload = <label> {homologated ? "Carregar novo relatório homologado" : "Carregar relatório final homologado"}
+            <input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              onChange={uploadHomologated} disabled={!storageHydrated || !overviewSchool || overviewBusy || schoolSwitching || homologatedReadFailed} />
+          </label>;
+          if (homologated) return <section className="view">
+            <div className="page-heading"><div><p className="eyebrow">Versão final · só de leitura</p><h2>Relatório final homologado</h2>
+              <p>{homologated.name} · Carregado em {new Date(homologated.importedAt).toLocaleString("pt-PT")}. O Word original fica guardado neste navegador.</p></div>
+              <div className="action-row"><button className="button secondary" onClick={downloadReport}>Descarregar Word homologado</button>{upload}</div>
+            </div>
+            {exportStatus && <div className="export-status" role="status">{exportStatus}</div>}
+            <p>Para atualizar o relatório, carrega outro Word homologado. Antes de substituir, a plataforma verifica a escola e lê novamente os campos e os quadros.</p>
+            {homologated.conclusions.map(item => <details className="narrative-guidance" key={item.domain}><summary>{item.domain} · {item.rating}</summary>
+              <p><b>Pontos fortes</b></p><ul>{item.strengths.map((text, index) => <li key={index}>{text}</li>)}</ul>
+              <p><b>Áreas de melhoria</b></p>{item.improvements.length ? <ul>{item.improvements.map((text, index) => <li key={index}>{text}</li>)}</ul> : <p>Nenhuma indicada.</p>}
+            </details>)}
+            {fields.map(field => <details className="narrative-guidance" key={field.id}><summary>{field.section} · {field.name}</summary>
+              <p style={{ whiteSpace: "pre-wrap" }}>{homologated.narratives[field.id]}</p>
+            </details>)}
+          </section>;
           const review = report ? reviewReport(report, fields.map(({ section, domain, id }) => ({ section, domain, fieldId: id })), evidence, conclusions) : null;
           return <section className="view">
           <div className="page-heading"><div><p className="eyebrow">Agente 7 · Redação avaliativa</p><h2>Projeto de relatório AEE</h2><p>Escola da Visão Geral: <strong>{overviewSchool?.name || "por associar"}</strong>. Reveja as menções e os juízos antes de exportar. O aprimoramento por IA é opcional.</p></div><div className="action-row"><button className="button secondary" disabled={aiReportWriting} onClick={generateReport}>Gerar minuta local · sem API</button><button className="button primary" disabled={aiReportWriting} onClick={improveReportWithAi}>{aiReportWriting ? "A processar…" : "Aprimorar com IA · 1 chamada"}</button><button className="button secondary" disabled={!report || aiReportWriting} onClick={downloadReport}>Descarregar Word · modelo IGEC</button><button className="button secondary" disabled={!report} onClick={downloadReportText}>Guardar texto (.txt)</button></div></div>
           {exportStatus && <div className="export-status" role="status">{exportStatus}</div>}
+          <div className="narrative-guidance">{upload}<p>O Word abre numa pré-visualização para confirmação conjunta dos 12 campos. Associa primeiro a escola na Visão Geral.</p></div>
+          <fieldset disabled={!storageHydrated || reportLocked} style={{ border: 0, padding: 0, minWidth: 0 }}>
           {report.trim() && Object.keys(fieldRevisions).length > 0 && <div className="narrative-guidance">
             <label><input type="checkbox" checked={includeAcceptedAiFields} disabled={aiReportWriting}
               onChange={event => setIncludeAcceptedAiFields(event.target.checked)} /> Incluir os campos com revisão aceite no próximo aprimoramento com IA</label>
@@ -4922,6 +5073,7 @@ export default function Home() {
               </>}<p>A equipa confirma a correspondência entre evidências, juízos e classificações.</p></aside>
             <textarea value={report} onChange={(event) => { setReport(event.target.value); setChangesPending(true); }} placeholder="Selecione “Gerar minuta” para produzir um texto organizado a partir das evidências atuais." aria-label="Minuta do relatório" />
           </div>
+          </fieldset>
         </section>; })()}
 
         {view === "simplificados" && (() => {

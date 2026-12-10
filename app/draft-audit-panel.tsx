@@ -73,17 +73,21 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
       </details>
       <p><label><input type="checkbox" checked={consent} disabled={busy || exceedsLimit} onChange={(event) => setConsent(event.target.checked)} /> Confirmo que o texto está revisto e autorizo o seu envio integral à API da OpenAI para esta revisão.</label></p>
       {exceedsLimit && <p>O texto ultrapassa o limite da revisão qualitativa. Nenhum excerto é cortado; pode usar a verificação local.</p>}
-      <div className="action-row">
-        <button className="button secondary" disabled={busy} onClick={() => { setFindings(auditLocally(blocks)); setMode("Verificação de escrita"); setStatus(""); }}>Verificar escrita · sem API</button>
-        <button className="button primary" disabled={busy || !consent || exceedsLimit} onClick={runAi}>Rever projeto com IA · 1 chamada</button>
+      <div className="draft-audit-downloads">
+        <h3>1. Analisar o projeto</h3>
+        <p>Para obter redações alternativas em estilo IGEC, escolha a revisão com IA. A verificação local deteta sobretudo questões formais.</p>
+        <div className="action-row">
+          <button type="button" className="button primary" disabled={busy || !consent || exceedsLimit} onClick={runAi}>Analisar e propor redação · 1 chamada</button>
+          <button type="button" className="button secondary" disabled={busy} onClick={() => { setFindings(auditLocally(blocks)); setMode("Verificação de escrita"); setStatus(""); }}>Verificar regras de escrita · sem API</button>
+        </div>
       </div>
       <div className="draft-audit-downloads">
-        <h3>Documentos Word</h3>
+        <h3>2. Descarregar documentos Word</h3>
         <div className="action-row">
           <button type="button" className="button secondary" disabled={busy} onClick={() => void download(false)}>{/\.pdf$/i.test(name) ? "Descarregar transcrição em Word" : "Descarregar original Word"}</button>
           <button type="button" className="button primary" disabled={busy || !findings?.length} onClick={() => void download(true)}>Descarregar Word com propostas</button>
         </div>
-        <p>{/\.pdf$/i.test(name) ? "Os Word de um PDF contêm o texto extraído, sem o grafismo original. " : ""}As propostas aparecem a azul. O segundo botão fica disponível quando a revisão encontra observações.</p>
+        <p>{/\.pdf$/i.test(name) ? "Os Word de um PDF contêm o texto extraído, sem o grafismo original. " : ""}Azul: observação. Verde: redação alternativa. A cópia anotada fica disponível quando a revisão encontra observações.</p>
       </div>
     </>}
     <p aria-live="polite">{busy ? "A processar…" : status}</p>
@@ -95,6 +99,7 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
         <p><strong>{item.issue}</strong> · {blocks[item.block - 1]?.location} · bloco {item.block}</p>
         <blockquote>{item.excerpt}</blockquote>
         <p>{item.suggestion}</p>
+        {item.replacement?.trim() && <p className="draft-audit-alternative"><strong>Redação alternativa:</strong> {item.replacement}</p>}
       </li>)}</ol>
     </>}
   </section>;

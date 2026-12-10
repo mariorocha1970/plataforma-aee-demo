@@ -2,8 +2,10 @@ import type { AuditBlock, AuditFinding } from "./draft-audit";
 
 const w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const blue = "17508A";
+const green = "17633B";
 const normal = (text: string) => text.replace(/\s+/gu, " ").trim();
-const note = (item: AuditFinding) => `Proposta de revisão — ${item.issue}: ${item.suggestion}`;
+const note = (item: AuditFinding) => `Observação — ${item.issue}: ${item.suggestion}`;
+const alternative = (item: AuditFinding) => item.replacement?.trim() ? `Redação alternativa — ${item.replacement.trim()}` : "";
 
 export async function auditWord(file: File, blocks: AuditBlock[], findings: AuditFinding[] = []) {
   if (!/\.docx$/i.test(file.name)) {
@@ -13,8 +15,10 @@ export async function auditWord(file: File, blocks: AuditBlock[], findings: Audi
       ...blocks.flatMap((block, index) => [
         new Paragraph({ children: [new TextRun({ text: block.location, bold: true })] }),
         ...block.text.split("\n").map((line) => new Paragraph(line)),
-        ...findings.filter((item) => item.block === index + 1).map((item) =>
-          new Paragraph({ children: [new TextRun({ text: `Excerto: «${item.excerpt}». ${note(item)}`, color: blue })] })),
+        ...findings.filter((item) => item.block === index + 1).flatMap((item) => [
+          new Paragraph({ children: [new TextRun({ text: `Excerto: «${item.excerpt}». ${note(item)}`, color: blue })] }),
+          ...(alternative(item) ? [new Paragraph({ children: [new TextRun({ text: alternative(item), color: green })] })] : []),
+        ]),
       ]),
     ];
     return Packer.toBlob(new Document({ sections: [{ children }] }));
@@ -33,12 +37,12 @@ export async function auditWord(file: File, blocks: AuditBlock[], findings: Audi
   const cursors = new Map<Element, Element>();
   const section = Array.from(body.children).find((element) => element.namespaceURI === w && element.localName === "sectPr") ?? null;
   const create = (tag: string) => xml.createElementNS(w, `w:${tag}`);
-  function annotation(message: string) {
+  function annotation(message: string, ink = blue) {
     const p = create("p");
     const run = create("r");
     const props = create("rPr");
     const color = create("color");
-    color.setAttributeNS(w, "w:val", blue);
+    color.setAttributeNS(w, "w:val", ink);
     const text = create("t");
     text.textContent = message;
     props.append(color); run.append(props, text); p.append(run);
@@ -53,11 +57,16 @@ export async function auditWord(file: File, blocks: AuditBlock[], findings: Audi
       const anchor = cursors.get(element) ?? element;
       const next = annotation(note(item));
       anchor.after(next);
-      cursors.set(element, next);
+      if (alternative(item)) {
+        const proposed = annotation(alternative(item), green);
+        next.after(proposed);
+        cursors.set(element, proposed);
+      } else cursors.set(element, next);
     } else {
       if (!hasAppendix) body.insertBefore(annotation("Propostas sem localização inequívoca no Word"), section);
       hasAppendix = true;
       body.insertBefore(annotation(`${blocks[item.block - 1]?.location ?? "Texto extraído"}, bloco ${item.block}. Excerto: «${item.excerpt}». ${note(item)}`), section);
+      if (alternative(item)) body.insertBefore(annotation(alternative(item), green), section);
     }
   }
   zip.file("word/document.xml", new XMLSerializer().serializeToString(xml));

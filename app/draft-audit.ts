@@ -1,5 +1,5 @@
 export type AuditBlock = { location: string; text: string };
-export type AuditFinding = { block: number; excerpt: string; issue: string; suggestion: string };
+export type AuditFinding = { block: number; excerpt: string; issue: string; suggestion: string; replacement?: string };
 export const auditLimit = 120_000;
 
 export const criteria = [
@@ -28,6 +28,10 @@ export function auditLocally(blocks: AuditBlock[]): AuditFinding[] {
       block: index + 1,
       excerpt: text.slice(Math.max(0, hit.index - 30), hit.index + hit[0].length + 30).trim(),
       issue, suggestion,
+      replacement: issue === "Ordinal sem ponto" ? hit[0].replace(/([ºª])$/u, ".$1") :
+        issue === "Precisão da percentagem" ? new Intl.NumberFormat("pt-PT", {
+          maximumFractionDigits: 1, useGrouping: false,
+        }).format(Number.parseFloat(hit[0].replace(",", "."))) + "%" : undefined,
     }))
   ));
 }

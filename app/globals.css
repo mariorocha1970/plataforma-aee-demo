@@ -43,6 +43,8 @@ button { cursor: pointer; }
 .draft-audit-upload input { width: 100%; min-width: 0; }
 .draft-audit-downloads { margin-block: 20px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
 .draft-audit-downloads h3 { margin-top: 0; }
+.draft-audit-alternative { padding: .65rem .85rem; border-inline-start: 3px solid #17633b; background: #edf7ee; color: #17633b; }
+.draft-audit-downloads .button { min-height: 44px; white-space: normal; }
 @media (min-width: 821px) {
   .app-shell > .sidebar { min-height: 0; height: 100dvh; overflow-y: auto; }
   .app-shell > .sidebar nav { padding-bottom: 16px; }

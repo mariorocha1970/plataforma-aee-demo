@@ -1,7 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { auditLimit, auditLocally, type AuditBlock, type AuditFinding } from "./draft-audit";
+import { getReview, listReviews, saveReview, type ReviewEntry, type ReviewKind } from "./draft-audit-history";
+
+const reviewLabel = { local: "Verificação de escrita", ai: "Revisão qualitativa" };
+const searchKey = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("pt-PT").trim();
 
 export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<AuditBlock[]> }) {
   const [blocks, setBlocks] = useState<AuditBlock[]>([]);
@@ -12,7 +16,57 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
   const [busy, setBusy] = useState(false);
   const [consent, setConsent] = useState(false);
   const [mode, setMode] = useState("");
+  const [documentId, setDocumentId] = useState("");
+  const [history, setHistory] = useState<ReviewEntry[]>([]);
+  const [historyStatus, setHistoryStatus] = useState("");
+  const [search, setSearch] = useState("");
+  const [kindFilter, setKindFilter] = useState<"all" | ReviewKind>("all");
+  const [selected, setSelected] = useState("");
+  const visibleHistory = history.filter((entry) => (kindFilter === "all" || entry.kind === kindFilter) &&
+    searchKey(entry.name).includes(searchKey(search))).sort((a, b) => b.date - a.date);
   const exceedsLimit = blocks.reduce((sum, block) => sum + block.text.length, 0) > auditLimit;
+
+  useEffect(() => {
+    let active = true;
+    listReviews().then((items) => { if (active) setHistory(items); })
+      .catch(() => { if (active) setHistoryStatus("Não foi possível ler o histórico deste navegador."); });
+    return () => { active = false; };
+  }, []);
+
+  async function remember(kind: ReviewKind, result: AuditFinding[]) {
+    setFindings(result);
+    setMode(reviewLabel[kind]);
+    if (!source || !documentId) return;
+    const entry = { id: `${documentId}:${kind}`, documentId, name: source.name, kind, date: Date.now() };
+    try {
+      await saveReview(entry, source, blocks, result);
+      setHistory((previous) => [...previous.filter((item) => item.id !== entry.id), entry]);
+      setSelected(entry.id);
+      setHistoryStatus("");
+    } catch {
+      setHistoryStatus("A revisão está aberta, mas não foi possível guardá-la no histórico. Descarregue o Word antes de sair.");
+    }
+  }
+
+  async function reopen() {
+    if (!selected) return;
+    setBusy(true); setStatus("");
+    try {
+      const entry = await getReview(selected);
+      if (!entry) throw new Error("A revisão selecionada já não está disponível neste navegador.");
+      setDocumentId(entry.documentId); setName(entry.name); setSource(entry.file);
+      setBlocks(entry.blocks); setFindings(entry.findings); setMode(reviewLabel[entry.kind]); setConsent(false);
+      setStatus("Revisão reaberta do histórico. Não foi feita uma chamada à API.");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível reabrir a revisão.");
+    } finally { setBusy(false); }
+  }
+
+  async function runLocal() {
+    setBusy(true); setStatus("");
+    try { await remember("local", auditLocally(blocks)); }
+    finally { setBusy(false); }
+  }
 
   async function load(file?: File) {
     if (!file) return;
@@ -23,6 +77,8 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
       if (!extracted.some((block) => block.text.trim())) throw new Error("Não foi extraído texto. Para um PDF digitalizado, use o Word original ou um PDF com texto pesquisável.");
       setName(file.name);
       setSource(file);
+      const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+      setDocumentId(`${file.name}:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`);
       setBlocks(extracted.flatMap((block) => block.text.split(/\n\s*\n/).map((text) => ({ ...block, text: text.trim() })).filter((part) => part.text)));
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Não foi possível ler o ficheiro.");
@@ -55,7 +111,7 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
       const result = await response.json().catch(() => null);
       if (!result) throw new Error(response.status === 504 ? "A plataforma atingiu o tempo máximo de resposta. Não houve nova tentativa automática." : "A plataforma não devolveu uma resposta utilizável.");
       if (!response.ok) throw new Error(result.error || "A revisão não foi concluída.");
-      setFindings(result.findings); setMode("Revisão qualitativa");
+      await remember("ai", result.findings);
       if (result.omitted) setStatus("Algumas observações foram excluídas por não corresponderem ao texto extraído.");
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "A revisão não foi concluída.");
@@ -65,6 +121,24 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
   return <section className="view draft-audit">
     <div className="page-heading"><div><p className="eyebrow">Menu independente</p><h2>Revisão de relatórios</h2>
       <p>Identifique pontos a melhorar num projeto de relatório à luz das orientações de escrita da AEE de dezembro de 2022. O ficheiro, o processo ativo e as menções não são alterados.</p></div></div>
+    <div className="draft-audit-downloads">
+      <h3>Documentos revistos</h3>
+      <p>Histórico guardado neste perfil do navegador, sem sincronização entre dispositivos.</p>
+      {historyStatus && <p role="status">{historyStatus}</p>}
+      {history.length ? <>
+        <div className="draft-audit-filters">
+          <label>Pesquisar pelo nome do ficheiro <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Ex.: Paço de Sousa" /></label>
+          <label>Tipo de revisão <select value={kindFilter} onChange={(event) => setKindFilter(event.target.value as "all" | ReviewKind)}>
+            <option value="all">Todas</option><option value="ai">Com IA</option><option value="local">Sem API</option>
+          </select></label>
+          <label>Revisões encontradas <select value={visibleHistory.some((entry) => entry.id === selected) ? selected : ""} onChange={(event) => setSelected(event.target.value)}>
+            <option value="">Escolher revisão ({visibleHistory.length})</option>
+            {visibleHistory.map((entry) => <option key={entry.id} value={entry.id}>{entry.name} — {entry.kind === "ai" ? "Com IA" : "Sem API"} — {new Date(entry.date).toLocaleString("pt-PT")}</option>)}
+          </select></label>
+          <button type="button" className="button primary" disabled={busy || !visibleHistory.some((entry) => entry.id === selected)} onClick={reopen}>Abrir revisão guardada</button>
+        </div>
+      </> : <p>Ainda não há revisões guardadas por esta versão.</p>}
+    </div>
     <div className="draft-audit-source">
       <div><h3>Projeto de relatório</h3><p>{name || "Carregue um Word ou um PDF com texto pesquisável."}</p></div>
       <label className="draft-audit-upload"><span>{name ? "Substituir ficheiro" : "Selecionar ficheiro"}</span><input aria-label="Carregar projeto de relatório" type="file" accept=".docx,.pdf" disabled={busy}
@@ -81,7 +155,7 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
         <p>Para obter redações alternativas em estilo IGEC, escolha a revisão com IA. A verificação local deteta sobretudo questões formais.</p>
         <div className="action-row">
           <button type="button" className="button primary" disabled={busy || !consent || exceedsLimit} onClick={runAi}>Analisar e propor redação · 1 chamada</button>
-          <button type="button" className="button secondary" disabled={busy} onClick={() => { setFindings(auditLocally(blocks)); setMode("Verificação de escrita"); setStatus(""); }}>Verificar regras de escrita · sem API</button>
+          <button type="button" className="button secondary" disabled={busy} onClick={runLocal}>Verificar regras de escrita · sem API</button>
         </div>
       </div>
       <div className="draft-audit-downloads">

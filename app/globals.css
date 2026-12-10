@@ -38,6 +38,15 @@ button { cursor: pointer; }
 .privacy-card p { margin: 8px 0 0; color: #a9bcb5; font-size: 11px; line-height: 1.55; }
 
 .workspace { min-width: 0; }
+.draft-audit { min-width: 0; overflow-wrap: anywhere; }
+.draft-audit-upload { display: grid; gap: 8px; max-width: 100%; }
+.draft-audit-upload input { width: 100%; min-width: 0; }
+.draft-audit-downloads { margin-block: 20px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
+.draft-audit-downloads h3 { margin-top: 0; }
+@media (min-width: 821px) {
+  .app-shell > .sidebar { min-height: 0; height: 100dvh; overflow-y: auto; }
+  .app-shell > .sidebar nav { padding-bottom: 16px; }
+}
 .topbar { min-height: 92px; display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 20px clamp(22px, 4vw, 56px); border-bottom: 1px solid var(--line); background: #fafbf7cc; backdrop-filter: blur(12px); position: sticky; top: 0; z-index: 10; }
 .eyebrow { margin: 0 0 6px; color: #70807a; font-size: 10px; font-weight: 850; letter-spacing: .14em; text-transform: uppercase; }
 .process-title-row { display: flex; align-items: center; gap: 5px; color: var(--ink); font-size: 16px; font-weight: 700; letter-spacing: -.01em; }

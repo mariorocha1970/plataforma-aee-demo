@@ -7,6 +7,7 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
   const [blocks, setBlocks] = useState<AuditBlock[]>([]);
   const [findings, setFindings] = useState<AuditFinding[] | null>(null);
   const [name, setName] = useState("");
+  const [source, setSource] = useState<File | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [consent, setConsent] = useState(false);
@@ -15,15 +16,33 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
 
   async function load(file?: File) {
     if (!file) return;
-    setBusy(true); setBlocks([]); setFindings(null); setConsent(false); setStatus(""); setName("");
+    setBusy(true); setBlocks([]); setFindings(null); setConsent(false); setStatus(""); setName(""); setSource(null);
     try {
       if (!/\.(docx|pdf)$/i.test(file.name) || file.size > 20 * 1024 * 1024) throw new Error("Escolha um ficheiro Word (.docx) ou PDF até 20 MB.");
       const extracted = await extract(file);
       if (!extracted.some((block) => block.text.trim())) throw new Error("Não foi extraído texto. Para um PDF digitalizado, use o Word original ou um PDF com texto pesquisável.");
       setName(file.name);
+      setSource(file);
       setBlocks(extracted.flatMap((block) => block.text.split(/\n\s*\n/).map((text) => ({ ...block, text: text.trim() })).filter((part) => part.text)));
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Não foi possível ler o ficheiro.");
+    } finally { setBusy(false); }
+  }
+
+  async function download(annotated: boolean) {
+    if (!source) return;
+    setBusy(true); setStatus("");
+    try {
+      const { auditWord } = await import("./draft-audit-word");
+      const blob = await auditWord(source, blocks, annotated ? findings ?? [] : []);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${source.name.replace(/\.(docx|pdf)$/i, "")}${annotated ? "-com-propostas" : /\.pdf$/i.test(source.name) ? "-transcricao" : ""}.docx`;
+      document.body.append(link); link.click(); link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Não foi possível preparar o Word.");
     } finally { setBusy(false); }
   }
 
@@ -42,10 +61,10 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
     } finally { setBusy(false); }
   }
 
-  return <section className="module">
+  return <section className="module draft-audit">
     <div className="page-heading"><div><p className="eyebrow">Menu independente</p><h2>Revisão de relatórios</h2>
       <p>Identifique pontos a melhorar num projeto de relatório à luz das orientações de escrita da AEE de dezembro de 2022. O ficheiro, o processo ativo e as menções não são alterados.</p></div></div>
-    <label>Carregar projeto de relatório (.docx ou PDF com texto) <input type="file" accept=".docx,.pdf" disabled={busy}
+    <label className="draft-audit-upload">Carregar projeto de relatório (.docx ou PDF com texto) <input type="file" accept=".docx,.pdf" disabled={busy}
       onChange={(event) => { void load(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
     {name && <p><strong>{name}</strong></p>}
     {blocks.length > 0 && <>
@@ -57,6 +76,14 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
       <div className="action-row">
         <button className="button secondary" disabled={busy} onClick={() => { setFindings(auditLocally(blocks)); setMode("Verificação de escrita"); setStatus(""); }}>Verificar escrita · sem API</button>
         <button className="button primary" disabled={busy || !consent || exceedsLimit} onClick={runAi}>Rever projeto com IA · 1 chamada</button>
+      </div>
+      <div className="draft-audit-downloads">
+        <h3>Documentos Word</h3>
+        <div className="action-row">
+          <button type="button" className="button secondary" disabled={busy} onClick={() => void download(false)}>{/\.pdf$/i.test(name) ? "Descarregar transcrição em Word" : "Descarregar original Word"}</button>
+          <button type="button" className="button primary" disabled={busy || !findings?.length} onClick={() => void download(true)}>Descarregar Word com propostas</button>
+        </div>
+        <p>{/\.pdf$/i.test(name) ? "Os Word de um PDF contêm o texto extraído, sem o grafismo original. " : ""}As propostas aparecem a azul. O segundo botão fica disponível quando a revisão encontra observações.</p>
       </div>
     </>}
     <p aria-live="polite">{busy ? "A processar…" : status}</p>

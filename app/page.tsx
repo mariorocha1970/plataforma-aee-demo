@@ -5,12 +5,13 @@ import { normalizeAcronyms } from "./text-normalization";
 import { reportEvidencePacket } from "./report-evidence-packet";
 import { normalizeReportTypography, reviewReport, reportStructureIssues } from "./report-review";
 import { ReportFieldEditor } from "./report-field-editor";
+import { DraftAuditPanel } from "./draft-audit-panel";
 import { preserveProtectedReportFields, protectedReportFields, readFieldRevisions, reportField, type FieldRevisions } from "./report-field-revision";
 import { extractHomologatedFields, type HomologatedReport } from "./homologated-report";
 import { SchoolPicker, homologatedSchoolMatch, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.07-v40.11";
+const APP_BUILD = "2026.12.10-v40.12";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -69,7 +70,7 @@ async function latestAutomaticRecoveryPoint() {
   return snapshots.sort((a, b) => Number(b.id || 0) - Number(a.id || 0))[0] || null;
 }
 
-type View = "visao" | "documentos" | "privacidade" | "analise" | "estatistica" | "evidencias" | "entrevistas" | "triangulacao" | "relatorio" | "simplificados" | "conclusoes";
+type View = "visao" | "documentos" | "privacidade" | "analise" | "estatistica" | "evidencias" | "entrevistas" | "triangulacao" | "relatorio" | "simplificados" | "conclusoes" | "revisao";
 type EvidenceStatus = "Confirmada" | "Por triangular" | "Contraditória" | "Ausente";
 type Strength = "Forte" | "Moderada" | "Insuficiente";
 type TriangulationLevel = "Confirmada" | "Parcial" | "Não realizada" | "Contraditória";
@@ -4545,6 +4546,7 @@ export default function Home() {
     { id: "relatorio", label: "Relatório", step: "08" },
     { id: "conclusoes", label: "Pontos fortes e melhoria", step: "09" },
     { id: "simplificados", label: "Relatórios simplificados", step: "10" },
+    { id: "revisao", label: "Revisão de relatórios", step: "11" },
   ];
 
   return (
@@ -4557,7 +4559,7 @@ export default function Home() {
         <nav aria-label="Fluxo de trabalho">
           {nav.map((item) => (
             <button key={item.id} className={view === item.id ? "nav-item active" : "nav-item"}
-              disabled={(!storageHydrated || reportLocked) && !["visao", "relatorio", "simplificados"].includes(item.id)} onClick={() => setView(item.id)}>
+              disabled={(!storageHydrated || reportLocked) && !["visao", "relatorio", "simplificados", "revisao"].includes(item.id)} onClick={() => setView(item.id)}>
               <span>{item.step}</span>{item.label}
             </button>
           ))}
@@ -4572,16 +4574,16 @@ export default function Home() {
       <section className="workspace" inert={schoolSwitching}>
         <header className="topbar">
           <div>
-            <p className="eyebrow">Processo de demonstração</p>
+            <p className="eyebrow">{view === "revisao" ? "Revisão independente" : "Processo de demonstração"}</p>
             <div className="process-title-row">
-              {view === "simplificados" ? <strong>{simplifiedSchool?.name || "Relatórios simplificados"}</strong> : overviewSchool ? <strong>{overviewSchool.name}</strong> : <input className="process-name" value={schoolName} onChange={(event) => { setSchoolName(event.target.value); setChangesPending(true); }} aria-label="Nome da escola ou agrupamento" />}
+              {view === "revisao" ? <strong>Projeto de relatório carregado</strong> : view === "simplificados" ? <strong>{simplifiedSchool?.name || "Relatórios simplificados"}</strong> : overviewSchool ? <strong>{overviewSchool.name}</strong> : <input className="process-name" value={schoolName} onChange={(event) => { setSchoolName(event.target.value); setChangesPending(true); }} aria-label="Nome da escola ou agrupamento" />}
               <span>· Avaliação externa</span>
             </div>
           </div>
           <div className="top-actions">
             <span className="badge">Versão {APP_BUILD}</span>
             <span className="badge safe">Privado</span>
-            {view !== "simplificados" && <><div className={changesPending ? "update-state pending" : "update-state"}>
+            {view !== "simplificados" && view !== "revisao" && <><div className={changesPending ? "update-state pending" : "update-state"}>
               <small>{changesPending ? "Triangulação automática" : "Última atualização"}</small>
               <strong>{changesPending ? "Minuta por atualizar" : lastUpdated || "Ainda não efetuada"}</strong>
             </div>
@@ -5091,6 +5093,8 @@ export default function Home() {
           </div>
           </fieldset>
         </section>; })()}
+
+        {view === "revisao" && <DraftAuditPanel extract={extractFile} />}
 
         {view === "simplificados" && (() => {
           const content = simplifiedReports[simplifiedAudience];

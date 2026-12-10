@@ -39,9 +39,13 @@ button { cursor: pointer; }
 
 .workspace { min-width: 0; }
 .draft-audit { min-width: 0; overflow-wrap: anywhere; }
-.draft-audit-upload { display: grid; gap: 8px; max-width: 100%; }
+.draft-audit-source { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; padding: clamp(16px, 3vw, 28px); margin-block: 20px; border: 1px solid #cbd9ce; border-radius: 16px; background: #edf5ef; }
+.draft-audit-source h3, .draft-audit-source p { margin: 0; }
+.draft-audit-source p { margin-top: 6px; }
+.draft-audit-status { padding: .8rem 1rem; border-inline-start: 3px solid #91682a; background: #fff5e3; border-radius: 6px; }
+.draft-audit-upload { display: grid; gap: 8px; max-width: 100%; font-weight: 650; }
 .draft-audit-upload input { width: 100%; min-width: 0; }
-.draft-audit-downloads { margin-block: 20px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
+.draft-audit-downloads { margin-block: 20px; padding: clamp(16px, 3vw, 24px); border: 1px solid var(--line); border-radius: 16px; background: #fff; }
 .draft-audit-downloads h3 { margin-top: 0; }
 .draft-audit-alternative { padding: .65rem .85rem; border-inline-start: 3px solid #17633b; background: #edf7ee; color: #17633b; }
 .draft-audit-downloads .button { min-height: 44px; white-space: normal; }

@@ -52,7 +52,8 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
       const response = await fetch("/api/review-aee-draft", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ blocks }),
       });
-      const result = await response.json();
+      const result = await response.json().catch(() => null);
+      if (!result) throw new Error(response.status === 504 ? "A plataforma atingiu o tempo máximo de resposta. Não houve nova tentativa automática." : "A plataforma não devolveu uma resposta utilizável.");
       if (!response.ok) throw new Error(result.error || "A revisão não foi concluída.");
       setFindings(result.findings); setMode("Revisão qualitativa");
       if (result.omitted) setStatus("Algumas observações foram excluídas por não corresponderem ao texto extraído.");
@@ -61,12 +62,14 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
     } finally { setBusy(false); }
   }
 
-  return <section className="module draft-audit">
+  return <section className="view draft-audit">
     <div className="page-heading"><div><p className="eyebrow">Menu independente</p><h2>Revisão de relatórios</h2>
       <p>Identifique pontos a melhorar num projeto de relatório à luz das orientações de escrita da AEE de dezembro de 2022. O ficheiro, o processo ativo e as menções não são alterados.</p></div></div>
-    <label className="draft-audit-upload">Carregar projeto de relatório (.docx ou PDF com texto) <input type="file" accept=".docx,.pdf" disabled={busy}
-      onChange={(event) => { void load(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
-    {name && <p><strong>{name}</strong></p>}
+    <div className="draft-audit-source">
+      <div><h3>Projeto de relatório</h3><p>{name || "Carregue um Word ou um PDF com texto pesquisável."}</p></div>
+      <label className="draft-audit-upload"><span>{name ? "Substituir ficheiro" : "Selecionar ficheiro"}</span><input aria-label="Carregar projeto de relatório" type="file" accept=".docx,.pdf" disabled={busy}
+        onChange={(event) => { void load(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
+    </div>
     {blocks.length > 0 && <>
       <details><summary>Conferir texto extraído antes da revisão</summary>
         <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 360, overflow: "auto" }}>{blocks.map((block, index) => `[${index + 1} · ${block.location}]\n${block.text}`).join("\n\n")}</pre>
@@ -90,7 +93,7 @@ export function DraftAuditPanel({ extract }: { extract: (file: File) => Promise<
         <p>{/\.pdf$/i.test(name) ? "Os Word de um PDF contêm o texto extraído, sem o grafismo original. " : ""}Azul: observação. Verde: redação alternativa. A cópia anotada fica disponível quando a revisão encontra observações.</p>
       </div>
     </>}
-    <p aria-live="polite">{busy ? "A processar…" : status}</p>
+    <div aria-live="polite">{(busy || status) && <p className="draft-audit-status">{busy ? "A processar…" : status}</p>}</div>
     {findings && <>
       <h3>{mode} · {findings.length} observações</h3>
       <p>A análise incide sobre o texto extraído. Não confirma factos externos, procedimentos da equipa, paginação Word ou grafismo.</p>

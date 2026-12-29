@@ -11,7 +11,7 @@ import { extractHomologatedFields, type HomologatedReport } from "./homologated-
 import { SchoolPicker, homologatedSchoolMatch, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.29-v40.22";
+const APP_BUILD = "2026.12.29-v40.23";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -1560,9 +1560,9 @@ function infoEscolasScopeFromText(value: string) {
 }
 
 function evidenceRevision(records: Evidence[], fieldId: string) {
-  return records
+  return "v2:" + records
     .filter((record) => record.fieldId === fieldId && record.validated)
-    .map((record) => `${record.id}|${record.status}|${record.claim}|${(record.indicatorIds ?? []).join(",")}`)
+    .map((record) => JSON.stringify([record.id, record.status, record.claim, record.source, record.sourceType, record.location, record.strength, record.indicatorIds ?? []]))
     .sort()
     .join("\n");
 }
@@ -2169,6 +2169,9 @@ export default function Home() {
   const [interviewAnalysisStatus, setInterviewAnalysisStatus] = useState("");
   const [interviewAnalyzing, setInterviewAnalyzing] = useState(false);
   const [report, setReport] = useState("");
+  const [reportCoverage, setReportCoverage] = useState<{
+    school: string; text: string; input: string; viaNarratives: number; excerpts: number | null;
+  } | null>(null);
   const [homologated, setHomologated] = useState<HomologatedReport | null>(null);
   const homologatedInput = useRef<HTMLInputElement>(null);
   const [homologatedPreview, setHomologatedPreview] = useState<{ schoolCode: string; document: HomologatedReport } | null>(null);
@@ -2664,7 +2667,9 @@ export default function Home() {
       return;
     }
     const refreshedNarratives = preserveReviewedNarratives(evidence, narratives, indicatorApplicability);
-    const refreshedReport = report ? buildReport(evidence, refreshedNarratives, indicatorApplicability) : report;
+    // Guardar a análise não deve substituir a minuta revista nem contornar
+    // a verificação de atualidade no fluxo de redação.
+    const refreshedReport = report;
     const timestamp = new Intl.DateTimeFormat("pt-PT", {
       day: "2-digit",
       month: "2-digit",
@@ -3596,9 +3601,37 @@ export default function Home() {
     setInterviewPanelSearch("");
   }
 
+  function hasCurrentTriangulation(fieldId: string) {
+    return Boolean(narratives[fieldId]?.trim()) &&
+      triangulationRevisions[fieldId] === evidenceRevision(evidence, fieldId);
+  }
+
+  const reportInputKey = (values: Record<string, string>) => JSON.stringify([
+    fields.map(field => [evidenceRevision(evidence, field.id), triangulationRevisions[field.id], values[field.id] ?? ""]),
+    indicatorApplicability,
+    academicComparisonsFromMatrixTreatments(evidence, statisticalTreatments, statisticalRecords),
+  ]);
+  const validatedReportRecords = evidence.filter(item => item.validated && fields.some(field => field.id === item.fieldId));
+  const staleReportFields = fields.filter(field =>
+    validatedReportRecords.some(item => item.fieldId === field.id) && !hasCurrentTriangulation(field.id));
+  const visibleReportCoverage = reportCoverage?.school === overviewSchoolCode && reportCoverage.text === report ? reportCoverage : null;
+
+  function checkReportTriangulation() {
+    if (!staleReportFields.length) return true;
+    setExportStatus(`Triangulação por atualizar: ${staleReportFields.map(field => field.section).join(", ")}. No menu Triangulação, atualize localmente (sem API) ou com IA antes de redigir. A minuta existente foi preservada.`);
+    return false;
+  }
+
+  function recordReportCoverage(text: string, values: Record<string, string>, excludedSections: string[], excerpts: number | null) {
+    const included = new Set(fields.filter(field => hasCurrentTriangulation(field.id) && !excludedSections.includes(field.section)).map(field => field.id));
+    setReportCoverage({ school: overviewSchoolCode, text, input: reportInputKey(values),
+      viaNarratives: validatedReportRecords.filter(item => included.has(item.fieldId)).length, excerpts });
+  }
+
   function generateReport() {
     if (reportLocked) return;
-    const completedNarratives = preserveReviewedNarratives(evidence, narratives, indicatorApplicability);
+    if (!checkReportTriangulation()) { setView("relatorio"); return; }
+    const completedNarratives = { ...buildNarratives(evidence, indicatorApplicability), ...narratives };
     const comparisons = academicComparisonsFromMatrixTreatments(evidence, statisticalTreatments, statisticalRecords);
     const academicRecords = evidence.filter((record) => record.fieldId === "res-acad" && record.validated);
     const academicRevision = evidenceRevision(evidence, "res-acad");
@@ -3614,12 +3647,13 @@ export default function Home() {
         composeFieldNarrative(getField("res-acad"), academicRecords, indicatorApplicability),
         comparisons,
       );
-      setTriangulationRevisions((current) => ({ ...current, "res-acad": academicRevision }));
     }
     setNarratives(completedNarratives);
     const localReport = buildReport(evidence, completedNarratives, indicatorApplicability);
     const academicSection = structuredAcademicNarrative(comparisons, completedNarratives["res-acad"] || "");
-    setReport(normalizeAcronyms(replaceAcademicSectionInReport(localReport, academicSection)));
+    const text = normalizeAcronyms(replaceAcademicSectionInReport(localReport, academicSection));
+    setReport(text);
+    recordReportCoverage(text, completedNarratives, [], null);
     setExportStatus(academicOutdated || academicComparisonsMissing
       ? "Minuta local gerada. A narrativa de 5.4.1 foi sincronizada automaticamente com as evidências validadas do InfoEscolas, sem utilizar a API."
       : "Minuta local gerada sem utilizar a API.");
@@ -3740,7 +3774,8 @@ export default function Home() {
         const payload = await response.json().catch(() => ({}));
         if (!response.ok || payload?.ok === false) throw new Error(`Lote ${index + 1}: ${payload?.error || `o servidor devolveu o estado ${response.status}`}.`);
         const part = String(payload?.narrative || "").trim();
-        if (part) narrativesForBatches.push(part);
+        if (!part) throw new Error(`Lote ${index + 1}: não foi devolvida uma narrativa.`);
+        narrativesForBatches.push(part);
       }
       let integratedNarrative = narrativesForBatches.join("\n\n");
       if (narrativesForBatches.length > 1) {
@@ -3823,6 +3858,10 @@ export default function Home() {
         const payload = await response.json().catch(() => ({}));
         if (!response.ok || payload?.ok === false) throw new Error(`Lote ${index + 1}: ${payload?.error || `o servidor devolveu o estado ${response.status}`}.`);
         if (Array.isArray(payload?.narratives)) received.push(...payload.narratives);
+        const completed = new Set((Array.isArray(payload?.narratives) ? payload.narratives : [])
+          .filter((item: any) => String(item?.narrative || "").trim()).map((item: any) => String(item.fieldId)));
+        const missing = batch.fields.filter(field => !completed.has(field.id));
+        if (missing.length) throw new Error(`Lote ${index + 1}: faltam as narrativas de ${missing.map(field => field.section).join(", ")}.`);
       }
       const groupedReceived = received.reduce((acc: Record<string, string[]>, item: any) => {
         const fieldId = String(item?.fieldId || "");
@@ -3895,11 +3934,12 @@ export default function Home() {
       const infoescolas = availableTreatments.filter(item => item.evidenceUse === "academic-comparison");
       const treatedQuestionIds = new Set(questionnaires.flatMap(item => item.recordIds));
       const questionnaireRows = questionnaireSourceRows(statisticalRecords.filter(record => treatedQuestionIds.has(record.id))).filter(row => row.questions > 0);
-      const coverage = new Map<string, { domain: string; source: string; available: number; presented: number }>();
-      const count = (domain: string, source: string, available: number, presented: number) => {
+      const coverage = new Map<string, { domain: string; source: string; available: number; considered: number | null; presented: number }>();
+      const count = (domain: string, source: string, available: number, presented: number, considered: number | null = null) => {
         const key = JSON.stringify([domain, source]);
-        const row = coverage.get(key) ?? { domain, source, available: 0, presented: 0 };
+        const row = coverage.get(key) ?? { domain, source, available: 0, presented: 0, considered: null };
         row.available += available; row.presented += presented;
+        if (considered !== null) row.considered = (row.considered ?? 0) + considered;
         coverage.set(key, row);
       };
       const validPoint = ({ value }: { value: number }) => Number.isFinite(value) && value >= 0 && value <= 100;
@@ -3950,7 +3990,7 @@ export default function Home() {
             fields: fields.filter(field => field.domain === name).map(field => {
               const records = evidence.filter(item => item.validated && item.fieldId === field.id);
               const packet = reportEvidencePacket(records);
-              const current = triangulationRevisions[field.id] === evidenceRevision(evidence, field.id);
+              const current = hasCurrentTriangulation(field.id);
               const reviewed = records.length && current ? (narratives[field.id] || "").trim().split(/\n\s*\n/u)[0] : "";
               const documentSources = new Set(records.filter(item => item.sourceType === "Documental").map(item => item.source)).size;
               const quantitativeSources = new Set(records.filter(item => item.sourceType === "Quantitativa").map(item => item.source)).size;
@@ -3958,7 +3998,7 @@ export default function Home() {
                 ? `Leitura preliminar: ${documentSources} fonte(s) documental(is) e ${quantitativeSources} quantitativa(s) com registos validados. ${documentSources && quantitativeSources ? "As duas linhas de análise estão disponíveis; confirme a convergência ou divergência na triangulação." : "O cruzamento documental e quantitativo ainda não está sustentado pelas duas linhas de análise."}`
                 : "";
               const selectedEvidence = packet.evidence.slice(0, 3);
-              for (const item of evidence.filter(item => item.fieldId === field.id)) count(name, `Matriz · ${item.sourceType}`, 1, 0);
+              for (const item of evidence.filter(item => item.fieldId === field.id)) count(name, `Matriz · ${item.sourceType}`, 1, 0, Number(current && item.validated));
               for (const item of selectedEvidence) count(name, `Matriz · ${item.sourceType}`, 0, 1);
               const rows = selectedEvidence.map(item => [
                 item.claim.length <= 550 ? item.claim : item.claim.slice(0, 530).replace(/\s+\S*$/u, "") + " […]",
@@ -3997,6 +4037,7 @@ export default function Home() {
       setExportStatus("Na Visão Geral, selecione a escola e associe primeiro o processo ativo ao código correto.");
       return;
     }
+    if (!checkReportTriangulation()) return;
     let protectedFields: Record<string, string>;
     try {
       protectedFields = protectedReportFields(report, fieldRevisions, includeAcceptedAiFields);
@@ -4009,7 +4050,7 @@ export default function Home() {
       setExportStatus("Todos os campos estão protegidos. Nenhuma chamada foi efetuada. Para os reescrever, assinala a opção de inclusão expressa.");
       return;
     }
-    const completedNarratives = preserveReviewedNarratives(evidence, narratives, indicatorApplicability);
+    const completedNarratives = { ...buildNarratives(evidence, indicatorApplicability), ...narratives };
     const comparisons = academicComparisonsFromMatrixTreatments(evidence, statisticalTreatments, statisticalRecords);
     const academicRecords = evidence.filter((record) => record.fieldId === "res-acad" && record.validated);
     const academicRevision = evidenceRevision(evidence, "res-acad");
@@ -4021,7 +4062,6 @@ export default function Home() {
         comparisons,
       );
       setNarratives((current) => ({ ...current, "res-acad": completedNarratives["res-acad"] }));
-      setTriangulationRevisions((current) => ({ ...current, "res-acad": academicRevision }));
     }
     const rawLocalDraft = report.trim() || buildReport(evidence, completedNarratives, indicatorApplicability);
     const localDraft = replaceAcademicSectionInReport(rawLocalDraft, structuredAcademicNarrative(comparisons, completedNarratives["res-acad"] || ""));
@@ -4050,8 +4090,22 @@ export default function Home() {
     let usable = prepareFields(Infinity);
     let requestBody = encodeReportRequest(usable);
     if (requestBody.length > 450_000) {
-      usable = prepareFields(24_000);
+      usable = prepareFields(0);
       requestBody = encodeReportRequest(usable);
+      if (requestBody.length <= 450_000) {
+        let low = 0;
+        let high = 450_000;
+        while (high - low > 256) {
+          const budget = Math.floor((low + high) / 2);
+          const candidate = prepareFields(budget);
+          const encoded = encodeReportRequest(candidate);
+          if (encoded.length <= 450_000) {
+            low = budget;
+            usable = candidate;
+            requestBody = encoded;
+          } else high = budget;
+        }
+      }
     }
     if (requestBody.length > 450_000) {
       setExportStatus("Mesmo após compactar as evidências, as narrativas e os juízos revistos excedem o limite de uma chamada. A Matriz e a minuta foram preservadas; não houve consumo de saldo.");
@@ -4094,6 +4148,8 @@ export default function Home() {
         return;
       }
       setReport(improved);
+      recordReportCoverage(improved, completedNarratives, protectedSections,
+        usable.filter(item => !protectedSections.includes(item.section)).reduce((sum, item) => sum + item.evidence.length, 0));
       setChangesPending(true);
       setBackupStatus("");
       setExportStatus(`Relatório aprimorado numa chamada.${protectionNotice && protectedSections.length ? protectionNotice : ""}${notice} A validação humana continua obrigatória.`);
@@ -5227,6 +5283,13 @@ export default function Home() {
           const review = report ? reviewReport(report, fields.map(({ section, domain, id }) => ({ section, domain, fieldId: id })), evidence, conclusions) : null;
           return <section className="view">
           <div className="page-heading"><div><p className="eyebrow">Agente 7 · Redação avaliativa</p><h2>Projeto de relatório AEE</h2><p>Escola da Visão Geral: <strong>{overviewSchool?.name || "por associar"}</strong>. Reveja as menções e os juízos antes de exportar. O aprimoramento por IA é opcional.</p></div><div className="action-row"><button className="button secondary" disabled={aiReportWriting} onClick={generateReport}>Gerar minuta local · sem API</button><button className="button primary" disabled={aiReportWriting} onClick={improveReportWithAi}>{aiReportWriting ? "A processar…" : "Aprimorar com IA · 1 chamada"}</button><button className="button secondary" disabled={!report || aiReportWriting} onClick={downloadReport}>Descarregar Word · modelo IGEC</button><button className="button secondary" disabled={!report} onClick={downloadReportText}>Guardar texto (.txt)</button></div></div>
+          <div className="source-note" aria-live="polite">
+            <strong>Cobertura probatória do relatório</strong>
+            <p>Matriz: {evidence.length} registos disponíveis · {validatedReportRecords.length} validados com campo de análise · {validatedReportRecords.filter(item => hasCurrentTriangulation(item.fieldId)).length} abrangidos pela triangulação atual.</p>
+            {staleReportFields.length > 0 && <p>Campos com triangulação por atualizar: {staleReportFields.map(field => field.section).join(", ")}.</p>}
+            {!homologated && visibleReportCoverage ? <p>Na geração deste texto: {visibleReportCoverage.viaNarratives} registos abrangidos pelas sínteses dos campos redigidos{visibleReportCoverage.excerpts !== null ? ` e ${visibleReportCoverage.excerpts} extratos únicos enviados diretamente à IA para esses campos (as contagens sobrepõem-se)` : ""}. {visibleReportCoverage.input === reportInputKey(narratives) ? "A base de triangulação continua atual." : "A base de redação mudou depois da geração."} A contagem não equivale a citações no texto.</p>
+              : <p>{homologated ? "Relatório homologado importado: não é possível determinar automaticamente os registos usados na sua redação." : "Sem contagem confirmada para esta versão. A contagem é registada nesta sessão quando a minuta é gerada ou aprimorada."}</p>}
+          </div>
           {exportStatus && <div className="export-status" role="status">{exportStatus}</div>}
           {upload}
           <fieldset disabled={!storageHydrated || reportLocked} style={{ border: 0, padding: 0, minWidth: 0 }}>

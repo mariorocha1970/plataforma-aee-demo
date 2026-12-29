@@ -11,7 +11,7 @@ import { extractHomologatedFields, type HomologatedReport } from "./homologated-
 import { SchoolPicker, homologatedSchoolMatch, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.29-v40.21";
+const APP_BUILD = "2026.12.29-v40.22";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -986,13 +986,17 @@ function questionnaireSourceRows(records: StatisticalRecord[]) {
   return [...groups.entries()].map(([key, items]) => {
     const [source, audience] = key.split("|");
     const seen = new Set<string>();
-    const values = items.filter((item) => {
+    const observations = items.filter((item) => {
       const question = normalizeText(item.context.match(/question=([^;]+)/)?.[1] ?? item.location);
       if (seen.has(question)) return false;
       seen.add(question);
       return true;
-    }).map((item) => parseStatisticalValue(item.value)).filter((value): value is number => value !== null);
-    return { source, audience, questions: values.length, agreement: values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0 };
+    }).flatMap(item => {
+      const value = parseStatisticalValue(item.value);
+      return value === null ? [] : [{ value, id: item.id }];
+    });
+    return { source, audience, questions: observations.length, recordIds: observations.map(item => item.id),
+      agreement: observations.length ? observations.reduce((sum, item) => sum + item.value, 0) / observations.length : 0 };
   }).sort((a, b) => a.source.localeCompare(b.source, "pt-PT", { numeric: true }));
 }
 
@@ -3891,8 +3895,33 @@ export default function Home() {
       const infoescolas = availableTreatments.filter(item => item.evidenceUse === "academic-comparison");
       const treatedQuestionIds = new Set(questionnaires.flatMap(item => item.recordIds));
       const questionnaireRows = questionnaireSourceRows(statisticalRecords.filter(record => treatedQuestionIds.has(record.id))).filter(row => row.questions > 0);
+      const coverage = new Map<string, { domain: string; source: string; available: number; presented: number }>();
+      const count = (domain: string, source: string, available: number, presented: number) => {
+        const key = JSON.stringify([domain, source]);
+        const row = coverage.get(key) ?? { domain, source, available: 0, presented: 0 };
+        row.available += available; row.presented += presented;
+        coverage.set(key, row);
+      };
+      const validPoint = ({ value }: { value: number }) => Number.isFinite(value) && value >= 0 && value <= 100;
+      const aggregateIds = new Set(questionnaireRows.filter(row => validPoint({ value: row.agreement })).flatMap(row => row.recordIds));
+      for (const item of availableTreatments) {
+        const domain = getField(item.fieldId).domain;
+        if (item.respondentGroup) {
+          const shown = questionnaires.includes(item) && (questionnaireRows.length
+            ? item.recordIds.some(id => aggregateIds.has(id)) : item.points.some(validPoint));
+          const listed = questionnaires.includes(item) && Boolean(item.strengths.length || item.improvements.length);
+          count(domain, "Questionários · tratamentos", 1, Number(shown || listed));
+        } else if (item.evidenceUse === "academic-comparison" || item.id.startsWith("infoescolas")) {
+          count(domain, "InfoEscolas · tratamentos", 1, Number(infoescolas.includes(item) && item.points.some(validPoint)));
+        }
+      }
+      for (const item of questionnaireComments) {
+        const topic = accountQuestionTopics([item])[0];
+        count(topic ? getField(topic.fieldId).domain : "Sem domínio", `Relatos · ${item.group}`, 1, Number(Boolean(topic)));
+      }
       const blob = await makeTeamBrief({
         school: overviewSchool.name, code: overviewSchool.code, pending: documentCandidates.length,
+        coverage,
         domains: [...new Set(fields.map(field => field.domain))].map(name => {
           const domain = conclusions.find(item => item.domain === name);
           const domainRecords = evidence.filter(item => item.validated && fields.some(field => field.id === item.fieldId && field.domain === name));
@@ -3928,7 +3957,10 @@ export default function Home() {
               const provisional = records.length
                 ? `Leitura preliminar: ${documentSources} fonte(s) documental(is) e ${quantitativeSources} quantitativa(s) com registos validados. ${documentSources && quantitativeSources ? "As duas linhas de análise estão disponíveis; confirme a convergência ou divergência na triangulação." : "O cruzamento documental e quantitativo ainda não está sustentado pelas duas linhas de análise."}`
                 : "";
-              const rows = packet.evidence.slice(0, 3).map(item => [
+              const selectedEvidence = packet.evidence.slice(0, 3);
+              for (const item of evidence.filter(item => item.fieldId === field.id)) count(name, `Matriz · ${item.sourceType}`, 1, 0);
+              for (const item of selectedEvidence) count(name, `Matriz · ${item.sourceType}`, 0, 1);
+              const rows = selectedEvidence.map(item => [
                 item.claim.length <= 550 ? item.claim : item.claim.slice(0, 530).replace(/\s+\S*$/u, "") + " […]",
                 [item.source, item.location].filter(Boolean).join(" — "), item.status,
               ]);

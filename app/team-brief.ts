@@ -5,6 +5,7 @@ type Chart = { title: string; source: string; points: Point[] };
 type FieldBrief = { name: string; narrative: string; rows: string[][] };
 export type TeamBrief = {
   school: string; code: string; pending: number;
+  coverage: ReadonlyMap<string, { domain: string; source: string; available: number; presented: number }>;
   domains: { name: string; fields: FieldBrief[]; strengths: string[]; improvements: string[]; questions: string[] }[];
   questionnaires: Chart[];
   perceptions: { group: string; strengths: string[]; improvements: string[] }[];
@@ -70,6 +71,17 @@ export async function makeTeamBrief(data: TeamBrief) {
     para("Avaliação Externa das Escolas — documento interno, provisório e sujeito à validação da equipa."),
     para("As tabelas por domínio apresentam uma seleção de evidências validadas, com a respetiva localização. Os gráficos apresentam dados tratados e não representam, por si sós, juízos confirmados."),
     ...(data.pending ? [para(data.pending + " extrato(s) documentais ainda não validados não foram incluídos.")] : []),
+    head("Cobertura da síntese", HeadingLevel.HEADING_2),
+    para("A / P / F = disponíveis / apresentados / fora. Matriz: linhas selecionadas nas tabelas, não referências no texto. Questionários e InfoEscolas: tratamentos representados em gráficos, médias ou destaques, não itens brutos. Relatos: entradas representadas em perguntas agrupadas, sem transcrição. As fontes podem sobrepor-se; não some as linhas."),
+    ...(data.coverage.size ? [table(
+      ["Fonte / unidade", ...data.domains.map(domain => domain.name === "Prestação do serviço educativo" ? "Serviço educativo" : domain.name), "Sem domínio"],
+      [...new Set([...data.coverage.values()].map(item => item.source))].map(source => [
+        source, ...[...data.domains.map(domain => domain.name), "Sem domínio"].map(domain => {
+          const row = data.coverage.get(JSON.stringify([domain, source]));
+          return row ? `${row.available} / ${row.presented} / ${row.available - row.presented}` : "—";
+        }),
+      ]),
+    )] : [para("Sem registos no âmbito deste quadro.")]),
     head("1. Leitura por domínio"),
   ];
   for (const domain of data.domains) {

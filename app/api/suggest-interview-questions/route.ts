@@ -1,3 +1,4 @@
+import { aeeModel } from "../aee-model";
 import { NextRequest, NextResponse } from "next/server";
 
 export const runtime = "nodejs";
@@ -108,10 +109,10 @@ ${report}`;
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: process.env.OPENAI_INTERVIEW_MODEL?.trim() || "gpt-5-mini",
+        model: aeeModel(process.env.OPENAI_INTERVIEW_MODEL),
         store: false,
         input: prompt,
-        reasoning: { effort: "minimal" },
+        reasoning: { effort: "low" },
         max_output_tokens: allPanels ? 14_000 : 3_000,
         text: { format: { type: "json_schema", name: allPanels ? "guioes_paineis_aee" : "guiao_entrevista_aee", strict: true, schema: allPanels ? ALL_PANELS_SCHEMA : QUESTION_SCHEMA } },
       }),

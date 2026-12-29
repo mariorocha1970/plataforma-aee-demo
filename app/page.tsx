@@ -11,7 +11,7 @@ import { extractHomologatedFields, type HomologatedReport } from "./homologated-
 import { SchoolPicker, homologatedSchoolMatch, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.29-v40.17";
+const APP_BUILD = "2026.12.29-v40.18";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -4613,11 +4613,15 @@ export default function Home() {
     { id: "revisao", label: "Revisão de relatórios", step: "11" },
   ];
 
+  const teamBriefReady = evidence.some(item => item.validated && item.sourceType === "Documental")
+    && deduplicateStatisticalTreatments(statisticalTreatments, statisticalRecords).some(item => item.points.length > 0);
   const teamBriefAction = <div className="quality-gate">
     <strong>Síntese para a equipa</strong>
-    <span>{overviewSchool ? "Exporte um único Word com a síntese por domínio, evidências, propostas registadas e gráficos dos dados tratados. Não utiliza a API." : "Associe primeiro o processo à escola correta na Visão Geral."}</span>
+    <span>{!overviewSchool ? "Associe primeiro o processo à escola correta na Visão Geral." : !teamBriefReady
+      ? "A exportação ficará disponível quando existirem evidências documentais validadas e dados estatísticos tratados."
+      : "Descarregue um único Word que reúne a análise documental e estatística deste processo, com evidências por domínio, propostas registadas e gráficos disponíveis. Não utiliza a API."}</span>
     <div className="action-row"><button type="button" className="button secondary" onClick={downloadTeamBrief}
-      disabled={!overviewSchool || !storageHydrated || schoolSwitching || overviewBusy || teamBriefBusy}>
+      disabled={!overviewSchool || !teamBriefReady || !storageHydrated || schoolSwitching || overviewBusy || teamBriefBusy}>
       {teamBriefBusy ? "A exportar…" : "Descarregar síntese Word"}
     </button>{teamBriefStatus && <span role="status">{teamBriefStatus}</span>}</div>
   </div>;
@@ -4848,7 +4852,6 @@ export default function Home() {
         </section>}
 
         {view === "analise" && <section className="view">
-          {teamBriefAction}
           <div className="page-heading"><div><p className="eyebrow">Agente 2 · Extração documental por IA</p><h2>Evidências documentais por campo e indicador</h2><p>A IA percorre o texto, extrai factos e propõe imediatamente os indicadores diretamente sustentados. A validação confirma simultaneamente a evidência e as associações revistas.</p></div><div className="analysis-actions"><span className="badge">{documentCandidates.length} evidências · {new Set(documentCandidates.flatMap((item) => item.indicatorIds ?? [])).size} indicadores detetados</span><button className="button secondary" disabled={!documentCandidates.length} onClick={toggleAllCandidates}>{allCandidatesSelected ? "Desmarcar todos" : "Selecionar todos"}</button><button className="button primary" disabled={!selectedCandidates.length} onClick={promoteCandidates}>Validar {selectedCandidates.length || ""} e promover</button></div></div>
           <div className="quality-gate"><strong>Documentos prontos para interpretação</strong><span>Apenas o texto previamente validado no Agente de Privacidade será enviado. O documento original não é transmitido nem guardado por esta etapa.</span></div>
           <div className="ai-document-list">
@@ -4868,7 +4871,6 @@ export default function Home() {
         </section>}
 
         {view === "estatistica" && <section className="view">
-          {teamBriefAction}
           <div className="page-heading"><div><p className="eyebrow">Agente 3 · Análise estatística</p><h2>Tratamento de dados quantitativos</h2><p>Trabalhe separadamente no InfoEscolas e nos ficheiros estatísticos. Em ambos os espaços, cada tratamento mostra se já está efetivamente na Matriz.</p></div><div className="analysis-actions"><span className="badge">{quantitativeEvidence.length} evidências quantitativas na Matriz</span><button className="button secondary" disabled={!workspaceStatisticalRecords.length} onClick={toggleAllStatisticalRecords}>{allStatisticalSelected ? "Desmarcar esta origem" : "Selecionar esta origem"}</button><button className="text-button danger-text" disabled={!selectedStatisticalIds.length} onClick={deleteSelectedStatisticalSources}>Eliminar origens selecionadas</button><button className="button primary" disabled={!workspaceStatisticalRecords.length} onClick={() => treatStatisticalData(statisticalWorkspace)}>Tratar dados deste espaço</button></div></div>
           <div className="quality-gate"><strong>Dois espaços independentes</strong><span>A separação evita misturar carregamento, seleção e tratamento. A convergência ocorre apenas quando usa «Enviar para a Matriz».</span><div className="action-row"><button className={statisticalWorkspace === "infoescolas" ? "button primary" : "button secondary"} onClick={() => { setStatisticalWorkspace("infoescolas"); setSelectedStatisticalIds([]); setSelectedTreatmentIds([]); setStatisticalStatus(""); }}>InfoEscolas · {statisticalRecords.filter((record) => record.dataset === "infoescolas").length} registos</button><button className={statisticalWorkspace === "general" ? "button primary" : "button secondary"} onClick={() => { setStatisticalWorkspace("general"); setSelectedStatisticalIds([]); setSelectedTreatmentIds([]); setStatisticalStatus(""); }}>Ficheiros estatísticos · {statisticalRecords.filter((record) => (record.dataset || "general") === "general").length} registos</button></div></div>
           <div className="statistics-import">
@@ -4904,6 +4906,7 @@ export default function Home() {
               {questionnaireReport && <label className="analytic-report-editor">Narrativa analítica — editável<textarea value={questionnaireReport} onChange={(event) => { setQuestionnaireReport(event.target.value); setChangesPending(true); }} /></label>}
             </section>}
           </section>}
+          {teamBriefAction}
         </section>}
 
         {view === "evidencias" && <section className="view">

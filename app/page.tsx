@@ -11,7 +11,7 @@ import { extractHomologatedFields, type HomologatedReport } from "./homologated-
 import { SchoolPicker, homologatedSchoolMatch, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.29-v40.19";
+const APP_BUILD = "2026.12.29-v40.21";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -1002,6 +1002,28 @@ const commentThemes = [
   { name: "Infraestruturas e bem-estar", words: ["obra", "espaço", "recreio", "ruído", "instala", "equipamento", "bem-estar"] },
   { name: "Gestão, comunicação e valorização profissional", words: ["gestão", "comunica", "opinião", "valoriza", "burocra", "meta", "teip", "lider"] },
 ];
+
+function accountQuestionTopics(comments: QuestionnaireComment[]) {
+  const prompts = [
+    ["serv-ensino", "Que práticas ou apoios têm ajudado a aprender? Em que situações são menos úteis ou acessíveis?"],
+    ["serv-bemestar", "Em que espaços ou momentos se sentem mais ou menos apoiados e seguros? Podem dar exemplos?"],
+    ["lider-gestao", "Como funciona a comunicação e a organização no dia a dia? Em que situações encontram diferenças?"],
+    ["lider-gestao", "Que dificuldades ou aspetos positivos observam na utilização dos espaços e equipamentos?"],
+  ] as const;
+  const items = new Map<string, { group: string; fieldId: string; question: string; sources: Set<string> }>();
+  for (const comment of comments) {
+    if (!comment.text.trim()) continue;
+    const theme = themeForComment(comment.text);
+    const index = commentThemes.findIndex(item => item.name === theme);
+    const [fieldId, question] = prompts[index === 2 ? 3 : index === 3 ? 2 : index] ??
+      ["res-recon", "Que aspetos da experiência escolar consideram importante compreender melhor? Podem dar exemplos?"];
+    const key = JSON.stringify([comment.group, question]);
+    const item = items.get(key) ?? { group: comment.group, fieldId, question, sources: new Set<string>() };
+    if (comment.source.trim()) item.sources.add(comment.source.trim());
+    items.set(key, item);
+  }
+  return [...items.values()];
+}
 
 function themeForComment(text: string) {
   const normalized = normalizeText(text);
@@ -3452,6 +3474,26 @@ export default function Home() {
     }
   }
 
+  function addQuestionsFromAccounts() {
+    const panel = normalizeText(interviewPanel);
+    const audience = /assistentes tecnicos|pessoal administrativo|nao docentes/.test(panel) ? "Não docentes"
+      : /encarregados de educacao|representantes dos pais/.test(panel) ? "Encarregados de educação"
+      : /\balunos\b/.test(panel) ? "Alunos"
+      : /docentes|coordenadores de departamento|diretores de turma|diretores de curso/.test(panel) ? "Docentes" : null;
+    const existing = new Set(interviewQuestionDrafts.filter(item => item.agendaId === interviewAgendaId && item.panel === interviewPanel).map(item => item.question));
+    const additions: InterviewQuestionDraft[] = accountQuestionTopics(questionnaireComments)
+      .filter(item => item.group === audience && !existing.has(item.question))
+      .map((item, index) => ({
+        id: `relatos-${Date.now()}-${index}`, agendaId: interviewAgendaId, panel: interviewPanel, fieldId: item.fieldId,
+        question: item.question, rationale: "Aprofundar perceções dos respondentes; não constitui conclusão probatória.",
+        references: [...item.sources].map(source => `Relatos — ${item.group} · ${source}`), answer: "", origin: "manual",
+      }));
+    if (!additions.length) { setInterviewQuestionsStatus("Não há novas questões de relatos para este painel."); return; }
+    setInterviewQuestionDrafts(current => [...current, ...additions]);
+    setInterviewQuestionsStatus(`${additions.length} questão(ões) de relatos inserida(s), sem utilizar a API.`);
+    setChangesPending(true);
+  }
+
   function updateInterviewQuestion(id: string, changes: Partial<InterviewQuestionDraft>) {
     setInterviewQuestionDrafts((current) => current.map((item) => item.id === id ? { ...item, ...changes } : item));
     setChangesPending(true);
@@ -3862,7 +3904,9 @@ export default function Home() {
           return {
             name, strengths: domain?.strengths?.length ? domain.strengths : provisionalStrengths.map(item => "Pista a validar: " + item),
             improvements: domain?.improvements?.length ? domain.improvements : provisionalImprovements.map(item => "Pista a validar: " + item),
-            questions: fields.filter(field => field.domain === name).map(field => {
+            questions: [...accountQuestionTopics(questionnaireComments).filter(item => getField(item.fieldId).domain === name)
+              .map(item => `A partir de relatos (${item.group}${item.sources.size ? " · " + [...item.sources].join("; ") : ""}): ${item.question}`),
+              ...fields.filter(field => field.domain === name).map(field => {
               const records = evidence.filter(item => item.validated && item.fieldId === field.id);
               const disputed = records.find(item => item.status === "Contraditória");
               const pending = records.find(item => item.status === "Por triangular");
@@ -3873,7 +3917,7 @@ export default function Home() {
                 return `${field.name}: que outras fontes confirmam ou contrariam «${excerpt}» (${[focus.source, focus.location].filter(Boolean).join(" — ")})?`;
               }
               return `${field.name}: que resultados foram observados e que fontes independentes permitem confirmá-los?`;
-            }),
+            })],
             fields: fields.filter(field => field.domain === name).map(field => {
               const records = evidence.filter(item => item.validated && item.fieldId === field.id);
               const packet = reportEvidencePacket(records);
@@ -3953,24 +3997,30 @@ export default function Home() {
       setExportStatus("Valide e reveja primeiro as narrativas da triangulação.");
       return;
     }
-    const usable = fields.map(field => {
+    const prepareFields = (budget: number) => fields.map(field => {
       const records = evidence.filter(record => record.fieldId === field.id && record.validated);
       const { evidenceProfiles: _profiles, ...diagnostic } = fieldDiagnostic(field, records, indicatorApplicability);
       return {
         section: field.section, domain: field.domain, name: field.name, referents: field.referents,
         narrative: (completedNarratives[field.id] || "").trim(),
         diagnostic,
-        ...reportEvidencePacket(records),
+        ...reportEvidencePacket(records, budget),
       };
     });
     const domainJudgments = conclusions.map(({ domain, rating, rationale, evidenceSupport, ratingLocked, strengths, improvements }) => ({ domain, rating, rationale, evidenceSupport, ratingLocked, strengths, improvements }));
-    const requestBody = JSON.stringify({
+    const encodeReportRequest = (usable: ReturnType<typeof prepareFields>) => JSON.stringify({
       schoolName: overviewSchool.name,
       domainJudgments,
       narratives: usable,
       localDraft: localDraft.split(/\r?\n/u).filter(line => /^\s*5\.[1-4]\b/u.test(line)).join("\n"),
       mandatoryAcademicComparisons: comparisons,
     });
+    let usable = prepareFields(Infinity);
+    let requestBody = encodeReportRequest(usable);
+    if (requestBody.length > 450_000) {
+      usable = prepareFields(24_000);
+      requestBody = encodeReportRequest(usable);
+    }
     if (requestBody.length > 450_000) {
       setExportStatus("Mesmo após compactar as evidências, as narrativas e os juízos revistos excedem o limite de uma chamada. A Matriz e a minuta foram preservadas; não houve consumo de saldo.");
       return;
@@ -4061,7 +4111,7 @@ export default function Home() {
       const response = await fetch("/api/export-aee-report", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ school: overviewSchool.name, county: overviewSchool.county, report, conclusions,
-          metadata: { ...reportMetadata, intercalary: reportMetadata.intercalaryReason ? reportMetadata.intercalary : "" }, questionnaireReport }),
+          metadata: { ...reportMetadata, intercalary: reportMetadata.intercalaryReason ? reportMetadata.intercalary : "" } }),
       });
       if (!response.ok) throw new Error(await response.text());
       const url = URL.createObjectURL(await response.blob());
@@ -4995,6 +5045,7 @@ export default function Home() {
             <div className="selected-panel-banner"><span>Agenda {selectedAgenda.id}</span><div><small>Painel selecionado</small><strong>{interviewPanel}</strong></div></div>
             <section className="interview-guide">
               <div className="section-heading"><div><p className="eyebrow">Preparação contextualizada</p><h3>Guião de questões do painel</h3><p>As perguntas cruzam documentos analisados, localizações disponíveis, questionários e comentários. Constituem pistas de inquirição, não conclusões probatórias.</p></div><div className="action-row"><button className="button secondary" disabled={interviewQuestionsGenerating || interviewAnalyzing} onClick={addManualInterviewQuestion}>Adicionar questão manual</button><button className="button secondary" disabled={interviewQuestionsGenerating || interviewAnalyzing} onClick={suggestInterviewQuestions}>{interviewQuestionsGenerating ? "A preparar…" : currentQuestions.length ? "Refazer sugestões com IA · 1 chamada" : "Sugerir questões com IA · 1 chamada"}</button></div></div>
+              <button type="button" className="button secondary" disabled={!questionnaireComments.length || interviewQuestionsGenerating || interviewAnalyzing} onClick={addQuestionsFromAccounts}>Inserir questões dos relatos · sem API</button>
               {interviewQuestionsStatus && <div className="statistics-status" role="status">{interviewQuestionsStatus}</div>}
               {currentQuestions.length > 0 && <div className="interview-question-list">
                 {currentQuestions.map((item, index) => { const field = getField(item.fieldId); return <article className="interview-question" key={item.id}>
@@ -5152,17 +5203,16 @@ export default function Home() {
               onChange={event => setIncludeAcceptedAiFields(event.target.checked)} /> Incluir os campos com revisão aceite no próximo aprimoramento com IA</label>
             <p>Por defeito, «Aprimorar com IA» mantém o texto atual desses campos: {Object.keys(fieldRevisions).sort().join(", ")}.</p>
           </div>}
-          <details className="narrative-guidance"><summary>Dados para o Word: introdução, constituição e anexos</summary>
+          <details className="narrative-guidance"><summary>Dados para o Word: introdução, constituição e Anexo 1</summary>
             <p>Preencha apenas dados confirmados. Estes campos de exportação são temporários e não entram na cópia de segurança.</p>
             <div className="analysis-grid">
               {([["schools", "Constituição · uma linha por estabelecimento: Nome | níveis/ciclos"],
                 ["visited", "Estabelecimentos visitados"], ["observed", "Estabelecimentos onde houve observação"],
                 ["methods", "Metodologia da visita · dados, datas e grupos inquiridos"],
-                ["characterization", "Anexo de caracterização · dados verificados"],
-                ["infoEscolas", "Anexo · ligação oficial InfoEscolas"]] as const).map(([key, label]) =>
+                ["characterization", "Anexo 1 · Caracterização: uma linha por registo, até quatro colunas separadas por |"]] as const).map(([key, label]) =>
                 <label key={key}>{label}<textarea rows={2} value={reportMetadata[key] || ""} onChange={event => updateReportMetadata(key, event.target.value)}/></label>)}
             </div>
-            <p>O relatório de questionários, quando preenchido na plataforma, é incluído nos anexos.</p>
+            <p>O nome e o concelho são preenchidos a partir da escola ativa. Para completar a tabela, use, por exemplo, «Data da constituição | ano», «Oferta formativa | Nível/Ciclo | Crianças/alunos (N.º) | Grupos/turmas (N.º)», «Ação social escolar | Escalão | Número | %» e «Recursos humanos | Categoria | Número». Os questionários e o InfoEscolas podem fundamentar os juízos, mas não são exportados como anexos.</p>
             <label>Avaliação intercalar · decisão da equipa<select value={reportMetadata.intercalaryReason || ""} onChange={event => updateReportMetadata("intercalaryReason", event.target.value)}>
               <option value="">Não incluir proposta</option><option value="deterioração">Deterioração do serviço educativo</option><option value="resultados insuficientes">Resultados insuficientes</option>
             </select></label>

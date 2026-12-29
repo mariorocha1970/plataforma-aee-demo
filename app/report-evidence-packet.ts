@@ -35,7 +35,7 @@ export function reportEvidencePacket(records: RecordForReport[], budget = 13_000
   const covered = new Set<string>();
   function append(entry: RecordForReport) {
     if (added.has(entry)) return;
-    const claim = entry.claim.length <= 1_600 ? entry.claim : entry.claim.slice(0, 1_570).replace(/\s+\S*$/u, "") + " […]";
+    const claim = !Number.isFinite(budget) || entry.claim.length <= 1_600 ? entry.claim : entry.claim.slice(0, 1_570).replace(/\s+\S*$/u, "") + " […]";
     const item = { ...entry, claim };
     const size = JSON.stringify(item).length + 1;
     if (used + size > budget) return;

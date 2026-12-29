@@ -1,3 +1,4 @@
+import { aeeModel } from "../aee-model";
 import { NextRequest, NextResponse } from "next/server";
 import { normalizeAcronyms } from "../../text-normalization";
 
@@ -89,7 +90,7 @@ REGRAS:
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: process.env.OPENAI_TRIANGULATION_MODEL?.trim() || "gpt-5-mini",
+        model: aeeModel(process.env.OPENAI_TRIANGULATION_MODEL),
         store: false,
         input: prompt,
         reasoning: { effort: "medium" },

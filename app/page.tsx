@@ -11,7 +11,7 @@ import { extractHomologatedFields, type HomologatedReport } from "./homologated-
 import { SchoolPicker, homologatedSchoolMatch, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.29-v40.18";
+const APP_BUILD = "2026.12.29-v40.19";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -3853,8 +3853,27 @@ export default function Home() {
         school: overviewSchool.name, code: overviewSchool.code, pending: documentCandidates.length,
         domains: [...new Set(fields.map(field => field.domain))].map(name => {
           const domain = conclusions.find(item => item.domain === name);
+          const domainRecords = evidence.filter(item => item.validated && fields.some(field => field.id === item.fieldId && field.domain === name));
+          const proposals = (pattern: RegExp) => representativeConclusionEvidence(
+            domainRecords.filter(item => pattern.test(item.claim)), 3
+          ).map(item => `${item.claim} (${[item.source, item.location].filter(Boolean).join(" — ")})`);
+          const provisionalStrengths = proposals(/\b(?:acima da (?:média|referência)|evolução favorável|impacto positivo|melhoria comprovada|resultados positivos)\b/iu);
+          const provisionalImprovements = proposals(/\b(?:abaixo da (?:média|referência)|dificuldades? (?:em|na|no)|fragilidades? (?:em|na|no)|ausência de (?:metas|monitorização)|por consolidar)\b/iu);
           return {
-            name, strengths: domain?.strengths ?? [], improvements: domain?.improvements ?? [],
+            name, strengths: domain?.strengths?.length ? domain.strengths : provisionalStrengths.map(item => "Pista a validar: " + item),
+            improvements: domain?.improvements?.length ? domain.improvements : provisionalImprovements.map(item => "Pista a validar: " + item),
+            questions: fields.filter(field => field.domain === name).map(field => {
+              const records = evidence.filter(item => item.validated && item.fieldId === field.id);
+              const disputed = records.find(item => item.status === "Contraditória");
+              const pending = records.find(item => item.status === "Por triangular");
+              const focus = disputed ?? pending;
+              if (!records.length) return `${field.name}: que evidências podemos recolher para apreciar este campo?`;
+              if (focus) {
+                const excerpt = focus.claim.length > 200 ? focus.claim.slice(0, 195).replace(/\s+\S*$/u, "") + " […]" : focus.claim;
+                return `${field.name}: que outras fontes confirmam ou contrariam «${excerpt}» (${[focus.source, focus.location].filter(Boolean).join(" — ")})?`;
+              }
+              return `${field.name}: que resultados foram observados e que fontes independentes permitem confirmá-los?`;
+            }),
             fields: fields.filter(field => field.domain === name).map(field => {
               const records = evidence.filter(item => item.validated && item.fieldId === field.id);
               const packet = reportEvidencePacket(records);
@@ -4619,7 +4638,7 @@ export default function Home() {
     <strong>Síntese para a equipa</strong>
     <span>{!overviewSchool ? "Associe primeiro o processo à escola correta na Visão Geral." : !teamBriefReady
       ? "A exportação ficará disponível quando existirem evidências documentais validadas e dados estatísticos tratados."
-      : "Descarregue um único Word que reúne a análise documental e estatística deste processo, com evidências por domínio, propostas registadas e gráficos disponíveis. Não utiliza a API."}</span>
+      : "Descarregue um único Word com as evidências, propostas registadas, questões a aprofundar por domínio e gráficos disponíveis. Para incluir propostas, registe-as primeiro no menu Conclusões. A exportação não utiliza a API."}</span>
     <div className="action-row"><button type="button" className="button secondary" onClick={downloadTeamBrief}
       disabled={!overviewSchool || !teamBriefReady || !storageHydrated || schoolSwitching || overviewBusy || teamBriefBusy}>
       {teamBriefBusy ? "A exportar…" : "Descarregar síntese Word"}

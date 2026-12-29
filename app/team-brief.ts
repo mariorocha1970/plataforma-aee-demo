@@ -5,7 +5,7 @@ type Chart = { title: string; source: string; points: Point[] };
 type FieldBrief = { name: string; narrative: string; rows: string[][] };
 export type TeamBrief = {
   school: string; code: string; pending: number;
-  domains: { name: string; fields: FieldBrief[]; strengths: string[]; improvements: string[] }[];
+  domains: { name: string; fields: FieldBrief[]; strengths: string[]; improvements: string[]; questions: string[] }[];
   questionnaires: Chart[];
   perceptions: { group: string; strengths: string[]; improvements: string[] }[];
   infoescolas: Chart[];
@@ -78,10 +78,11 @@ export async function makeTeamBrief(data: TeamBrief) {
       body.push(head(field.name, HeadingLevel.HEADING_3), para(field.narrative || "Sem síntese atual validada para este campo."));
       if (field.rows.length) body.push(table(["Evidência", "Fonte / localização", "Estado"], field.rows));
     }
-    body.push(head("Pontos fortes registados", HeadingLevel.HEADING_3),
-      ...(domain.strengths.length ? domain.strengths.map(bullet) : [para("Sem proposta registada no processo.")]),
-      head("Áreas de melhoria registadas", HeadingLevel.HEADING_3),
-      ...(domain.improvements.length ? domain.improvements.map(bullet) : [para("Sem proposta registada no processo.")]));
+    body.push(head("Pontos fortes registados ou a validar", HeadingLevel.HEADING_3),
+      ...(domain.strengths.length ? domain.strengths.map(bullet) : [para("Sem proposta registada. Gere ou registe uma proposta no menu Conclusões antes de exportar.")]),
+      head("Áreas de melhoria registadas ou a validar", HeadingLevel.HEADING_3),
+      ...(domain.improvements.length ? domain.improvements.map(bullet) : [para("Sem proposta registada. Gere ou registe uma proposta no menu Conclusões antes de exportar.")]),
+      head("Questões a aprofundar pela equipa", HeadingLevel.HEADING_3), ...domain.questions.map(bullet));
   }
   body.push(head("2. Questionários à comunidade educativa"),
     para("Concordância média dos itens válidos. Os resultados traduzem perceções dos respondentes; não medem diretamente o impacto das práticas."),

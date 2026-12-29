@@ -11,7 +11,7 @@ import { extractHomologatedFields, type HomologatedReport } from "./homologated-
 import { SchoolPicker, homologatedSchoolMatch, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.10-v40.16";
+const APP_BUILD = "2026.12.29-v40.17";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -2103,6 +2103,8 @@ async function createAutomaticQuestionnaireCharts(analysis: any, audience: Simpl
 }
 
 export default function Home() {
+  const [teamBriefStatus, setTeamBriefStatus] = useState("");
+  const [teamBriefBusy, setTeamBriefBusy] = useState(false);
   const [view, setView] = useState<View>("visao");
   const [schoolName, setSchoolName] = useState("Agrupamento do Vale");
   const [evidence, setEvidence] = useState<Evidence[]>(initialEvidence);
@@ -3006,6 +3008,10 @@ export default function Home() {
       if (contentType.includes("application/json")) {
         const payload = await response.json() as { kind?: string; school?: string; scopeLabel?: string; scopeCode?: string; scopeKey?: string; records?: Array<{ indicator?: string; value?: string; context?: string; location?: string; chartTitle?: string; period?: string; seriesRole?: "school" | "national" | "other"; evidenceUse?: "academic-comparison" | "context-only" }> };
         if (payload.kind !== "infoescolas" || !Array.isArray(payload.records)) throw new Error("O portal devolveu dados num formato não reconhecido.");
+        if (overviewSchool && payload.school && schoolCatalog.some(item => item.code !== overviewSchool.code && schoolNameMatches(payload.school!, item, true))
+          && !schoolNameMatches(payload.school, overviewSchool, true)) {
+          throw new Error("O InfoEscolas identifica uma unidade orgânica diferente da escola ativa. Não foram importados dados.");
+        }
         const scopeLabel = payload.scopeLabel || "Oferta não identificada";
         const requestedLevel = url.searchParams.get("nivel") || sourceUrl.searchParams.get("nivel") || "";
         const scopeCode = payload.scopeCode || requestedLevel || scopeLabel;
@@ -3832,6 +3838,64 @@ export default function Home() {
     }
   }
 
+  async function downloadTeamBrief() {
+    if (!overviewSchool || schoolSwitching || overviewBusy || teamBriefBusy) return;
+    setTeamBriefBusy(true);
+    setTeamBriefStatus("A compor a síntese…");
+    try {
+      const { makeTeamBrief } = await import("./team-brief");
+      const availableTreatments = deduplicateStatisticalTreatments(statisticalTreatments, statisticalRecords);
+      const questionnaires = availableTreatments.filter(item => item.respondentGroup && item.unit === "%");
+      const infoescolas = availableTreatments.filter(item => item.evidenceUse === "academic-comparison");
+      const treatedQuestionIds = new Set(questionnaires.flatMap(item => item.recordIds));
+      const questionnaireRows = questionnaireSourceRows(statisticalRecords.filter(record => treatedQuestionIds.has(record.id))).filter(row => row.questions > 0);
+      const blob = await makeTeamBrief({
+        school: overviewSchool.name, code: overviewSchool.code, pending: documentCandidates.length,
+        domains: [...new Set(fields.map(field => field.domain))].map(name => {
+          const domain = conclusions.find(item => item.domain === name);
+          return {
+            name, strengths: domain?.strengths ?? [], improvements: domain?.improvements ?? [],
+            fields: fields.filter(field => field.domain === name).map(field => {
+              const records = evidence.filter(item => item.validated && item.fieldId === field.id);
+              const packet = reportEvidencePacket(records);
+              const current = triangulationRevisions[field.id] === evidenceRevision(evidence, field.id);
+              const reviewed = records.length && current ? (narratives[field.id] || "").trim().split(/\n\s*\n/u)[0] : "";
+              const documentSources = new Set(records.filter(item => item.sourceType === "Documental").map(item => item.source)).size;
+              const quantitativeSources = new Set(records.filter(item => item.sourceType === "Quantitativa").map(item => item.source)).size;
+              const provisional = records.length
+                ? `Leitura preliminar: ${documentSources} fonte(s) documental(is) e ${quantitativeSources} quantitativa(s) com registos validados. ${documentSources && quantitativeSources ? "As duas linhas de análise estão disponíveis; confirme a convergência ou divergência na triangulação." : "O cruzamento documental e quantitativo ainda não está sustentado pelas duas linhas de análise."}`
+                : "";
+              const rows = packet.evidence.slice(0, 3).map(item => [
+                item.claim.length <= 550 ? item.claim : item.claim.slice(0, 530).replace(/\s+\S*$/u, "") + " […]",
+                [item.source, item.location].filter(Boolean).join(" — "), item.status,
+              ]);
+              return { name: field.section + " " + field.name,
+                narrative: reviewed.length > 1000 ? reviewed.slice(0, 980).replace(/\s+\S*$/u, "") + " […]" : reviewed || provisional, rows };
+            }),
+          };
+        }),
+        questionnaires: questionnaireRows.length ? [{
+          title: "Concordância média por questionário", source: questionnaireRows.map((row, i) => `${i + 1}. ${row.source}`).join("; "),
+          points: questionnaireRows.map((row, i) => ({ label: `${i + 1}. ${row.audience} (${row.questions} itens)`, value: row.agreement })),
+        }] : questionnaires.map(item => ({ title: item.indicator, source: item.sources.join("; "), points: item.points })),
+        perceptions: questionnaires.filter(item => item.strengths.length || item.improvements.length).map(item =>
+          ({ group: item.respondentGroup!, strengths: item.strengths.slice(0, 3), improvements: item.improvements.slice(0, 3) })),
+        infoescolas: infoescolas.map(item => ({ title: item.indicator, source: item.sources.join("; "), points: item.points })),
+      });
+      if (aiReportContext.current.overviewSchoolCode !== overviewSchool.code) {
+        setTeamBriefStatus("A escola mudou. A síntese não foi descarregada.");
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url; link.download = `Sintese-AEE-Equipa-${overviewSchool.code}.docx`; link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      setTeamBriefStatus("Síntese Word descarregada. Confirme o conteúdo antes de partilhar com a equipa.");
+    } catch (error) {
+      setTeamBriefStatus(error instanceof Error ? error.message : "Não foi possível exportar a síntese.");
+    } finally { setTeamBriefBusy(false); }
+  }
+
   async function improveReportWithAi() {
     if (reportLocked) return;
     if (!overviewSchoolCode || !overviewSchool) {
@@ -3874,7 +3938,7 @@ export default function Home() {
       const records = evidence.filter(record => record.fieldId === field.id && record.validated);
       const { evidenceProfiles: _profiles, ...diagnostic } = fieldDiagnostic(field, records, indicatorApplicability);
       return {
-        section: field.section, domain: field.domain, name: field.name,
+        section: field.section, domain: field.domain, name: field.name, referents: field.referents,
         narrative: (completedNarratives[field.id] || "").trim(),
         diagnostic,
         ...reportEvidencePacket(records),
@@ -4549,6 +4613,15 @@ export default function Home() {
     { id: "revisao", label: "Revisão de relatórios", step: "11" },
   ];
 
+  const teamBriefAction = <div className="quality-gate">
+    <strong>Síntese para a equipa</strong>
+    <span>{overviewSchool ? "Exporte um único Word com a síntese por domínio, evidências, propostas registadas e gráficos dos dados tratados. Não utiliza a API." : "Associe primeiro o processo à escola correta na Visão Geral."}</span>
+    <div className="action-row"><button type="button" className="button secondary" onClick={downloadTeamBrief}
+      disabled={!overviewSchool || !storageHydrated || schoolSwitching || overviewBusy || teamBriefBusy}>
+      {teamBriefBusy ? "A exportar…" : "Descarregar síntese Word"}
+    </button>{teamBriefStatus && <span role="status">{teamBriefStatus}</span>}</div>
+  </div>;
+
   return (
     <main className="app-shell">
       <aside className="sidebar">
@@ -4775,6 +4848,7 @@ export default function Home() {
         </section>}
 
         {view === "analise" && <section className="view">
+          {teamBriefAction}
           <div className="page-heading"><div><p className="eyebrow">Agente 2 · Extração documental por IA</p><h2>Evidências documentais por campo e indicador</h2><p>A IA percorre o texto, extrai factos e propõe imediatamente os indicadores diretamente sustentados. A validação confirma simultaneamente a evidência e as associações revistas.</p></div><div className="analysis-actions"><span className="badge">{documentCandidates.length} evidências · {new Set(documentCandidates.flatMap((item) => item.indicatorIds ?? [])).size} indicadores detetados</span><button className="button secondary" disabled={!documentCandidates.length} onClick={toggleAllCandidates}>{allCandidatesSelected ? "Desmarcar todos" : "Selecionar todos"}</button><button className="button primary" disabled={!selectedCandidates.length} onClick={promoteCandidates}>Validar {selectedCandidates.length || ""} e promover</button></div></div>
           <div className="quality-gate"><strong>Documentos prontos para interpretação</strong><span>Apenas o texto previamente validado no Agente de Privacidade será enviado. O documento original não é transmitido nem guardado por esta etapa.</span></div>
           <div className="ai-document-list">
@@ -4794,6 +4868,7 @@ export default function Home() {
         </section>}
 
         {view === "estatistica" && <section className="view">
+          {teamBriefAction}
           <div className="page-heading"><div><p className="eyebrow">Agente 3 · Análise estatística</p><h2>Tratamento de dados quantitativos</h2><p>Trabalhe separadamente no InfoEscolas e nos ficheiros estatísticos. Em ambos os espaços, cada tratamento mostra se já está efetivamente na Matriz.</p></div><div className="analysis-actions"><span className="badge">{quantitativeEvidence.length} evidências quantitativas na Matriz</span><button className="button secondary" disabled={!workspaceStatisticalRecords.length} onClick={toggleAllStatisticalRecords}>{allStatisticalSelected ? "Desmarcar esta origem" : "Selecionar esta origem"}</button><button className="text-button danger-text" disabled={!selectedStatisticalIds.length} onClick={deleteSelectedStatisticalSources}>Eliminar origens selecionadas</button><button className="button primary" disabled={!workspaceStatisticalRecords.length} onClick={() => treatStatisticalData(statisticalWorkspace)}>Tratar dados deste espaço</button></div></div>
           <div className="quality-gate"><strong>Dois espaços independentes</strong><span>A separação evita misturar carregamento, seleção e tratamento. A convergência ocorre apenas quando usa «Enviar para a Matriz».</span><div className="action-row"><button className={statisticalWorkspace === "infoescolas" ? "button primary" : "button secondary"} onClick={() => { setStatisticalWorkspace("infoescolas"); setSelectedStatisticalIds([]); setSelectedTreatmentIds([]); setStatisticalStatus(""); }}>InfoEscolas · {statisticalRecords.filter((record) => record.dataset === "infoescolas").length} registos</button><button className={statisticalWorkspace === "general" ? "button primary" : "button secondary"} onClick={() => { setStatisticalWorkspace("general"); setSelectedStatisticalIds([]); setSelectedTreatmentIds([]); setStatisticalStatus(""); }}>Ficheiros estatísticos · {statisticalRecords.filter((record) => (record.dataset || "general") === "general").length} registos</button></div></div>
           <div className="statistics-import">

@@ -31,17 +31,33 @@ export function reportEvidencePacket(records: RecordForReport[], budget = 13_000
   const evidence: RecordForReport[] = [];
   let used = 2;
   let abbreviated = 0;
+  const added = new Set<RecordForReport>();
+  const covered = new Set<string>();
+  function append(entry: RecordForReport) {
+    if (added.has(entry)) return;
+    const claim = entry.claim.length <= 1_600 ? entry.claim : entry.claim.slice(0, 1_570).replace(/\s+\S*$/u, "") + " […]";
+    const item = { ...entry, claim };
+    const size = JSON.stringify(item).length + 1;
+    if (used + size > budget) return;
+    evidence.push(item);
+    added.add(entry);
+    entry.indicatorIds?.forEach(id => covered.add(id));
+    used += size;
+    if (claim !== entry.claim) abbreviated++;
+  }
+  // Reserve space for contradictory evidence and for distinct indicators
+  // before additional extracts repeat the same topics.
+  const ordered = groups.flat().sort((a, b) => priority(a) - priority(b));
+  for (const entry of ordered) if (entry.status === "Contraditória" && used < budget / 3) append(entry);
+  for (const entry of ordered) {
+    if (used >= budget * .65) break;
+    if (entry.indicatorIds?.some(id => !covered.has(id))) append(entry);
+  }
   for (let index = 0; groups.some(queue => index < queue.length); index++) {
     for (const queue of groups) {
       const entry = queue[index];
       if (!entry) continue;
-      const claim = entry.claim.length <= 1_600 ? entry.claim : entry.claim.slice(0, 1_570).replace(/\s+\S*$/u, "") + " […]";
-      const item = { ...entry, claim };
-      const size = JSON.stringify(item).length + 1;
-      if (used + size > budget) continue;
-      evidence.push(item);
-      used += size;
-      if (claim !== entry.claim) abbreviated++;
+      append(entry);
     }
   }
   return { evidence, unique: seen.size, omitted: seen.size - evidence.length, abbreviated };

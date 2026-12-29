@@ -199,11 +199,11 @@ export async function POST(request: Request) {
       ...(intercalary ? [p("6. Proposta de avaliação intercalar", 1), p(`Fundamento: ${intercalaryReason}.`), p(intercalary)] : []),
     ];
     const pages = paginate(blocks);
-    const county = typeof data.county === "string" ? data.county.trim().slice(0, 100) : "";
+    const county: string = typeof data.county === "string" ? data.county.trim().slice(0, 100) : "";
     const identityRows = [["Estabelecimento de ensino", school], ["Concelho", county || "Por preencher"]];
     const widths = [3900, 2250, 1300, 1300];
     const labels = /^(?:oferta formativa|ação social escolar|recursos humanos|total)$/iu;
-    const annexRows = [...identityRows, ...characterizationRows.filter(row => !/^(?:estabelecimento de ensino|concelho)$/iu.test(row[0]))];
+    const annexRows: string[][] = [...identityRows, ...characterizationRows.filter(row => !/^(?:estabelecimento de ensino|concelho)$/iu.test(row[0]))];
     const annexTable = '<w:tbl><w:tblPr><w:tblW w:w="8750" w:type="dxa"/><w:tblBorders>' +
       ["top", "left", "bottom", "right", "insideH", "insideV"].map(edge => `<w:${edge} w:val="single" w:sz="4" w:color="CBD7D1"/>`).join("") +
       '</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>' +

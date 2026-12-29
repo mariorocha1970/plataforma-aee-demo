@@ -126,14 +126,14 @@ export async function POST(request: Request) {
   if (schools.length > 30 || schools.some(row => row.length !== 2 || !row[1])) {
     return new Response("Na constituição da unidade orgânica, use uma linha por estabelecimento no formato «Nome | níveis/ciclos» (até 30 linhas).", { status: 422 });
   }
-  const characterization = note(metadata?.characterization, 4000);
-  const survey = note(data.questionnaireReport, 50_000);
-  const infoEscolas = note(metadata?.infoEscolas, 1000);
-  let link: URL | undefined;
-  if (infoEscolas) {
-    try { link = new URL(infoEscolas); } catch { /* Exibir mensagem de validação abaixo. */ }
-    if (!link || link.protocol !== "https:" || !["infoescolas.medu.pt", "www.infoescolas.medu.pt", "infoescolas.dgeec.medu.pt"].includes(link.hostname) || link.username || link.password)
-      return new Response("Indique uma ligação HTTPS do portal InfoEscolas.", { status: 422 });
+  if (typeof metadata?.characterization === "string" && metadata.characterization.trim().length > 12_000) {
+    return new Response("A tabela de caracterização ultrapassa 12 000 caracteres. Reveja o preenchimento; nenhum dado foi cortado.", { status: 422 });
+  }
+  const characterization = note(metadata?.characterization, 12_000);
+  const characterizationRows = characterization.split(/\r?\n/u).filter(line => line.trim())
+    .map(line => line.split("|").map(cell => cell.trim()));
+  if (characterizationRows.some(row => row.length > 4)) {
+    return new Response("No Anexo 1, use até quatro colunas por linha, separadas por |.", { status: 422 });
   }
   const intercalary = note(metadata?.intercalary, 3000);
   const intercalaryReason = metadata?.intercalaryReason;
@@ -199,19 +199,18 @@ export async function POST(request: Request) {
       ...(intercalary ? [p("6. Proposta de avaliação intercalar", 1), p(`Fundamento: ${intercalaryReason}.`), p(intercalary)] : []),
     ];
     const pages = paginate(blocks);
-    const annex = [
-      ...(characterization ? [p("Caracterização da unidade orgânica", 2), ...characterization.split(/\r?\n/u).filter(Boolean).map(line => p(line))] : []),
-      ...(link ? [{ ...p("InfoEscolas — Estatísticas das Escolas"), element: '<w:p><w:hyperlink r:id="rIdAeeInfoEscolas"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>InfoEscolas — Estatísticas das Escolas</w:t></w:r></w:hyperlink></w:p>' }] : []),
-      ...(survey ? [p("Relatório dos questionários de satisfação", 2), ...survey.split(/\r?\n/u).filter(Boolean).map(line => p(line))] : []),
-    ];
-    if (link) {
-      const rels = zip.file("word/_rels/document.xml.rels");
-      if (!rels) throw new Error("O modelo Word não contém as relações necessárias.");
-      zip.file("word/_rels/document.xml.rels", (await rels.async("string")).replace("</Relationships>", () =>
-        '<Relationship Id="rIdAeeInfoEscolas" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="' +
-        xml(link.href).replace(/"/gu, "&quot;") + '" TargetMode="External"/></Relationships>'));
-    }
     const county = typeof data.county === "string" ? data.county.trim().slice(0, 100) : "";
+    const identityRows = [["Estabelecimento de ensino", school], ["Concelho", county || "Por preencher"]];
+    const widths = [3900, 2250, 1300, 1300];
+    const labels = /^(?:oferta formativa|ação social escolar|recursos humanos|total)$/iu;
+    const annexRows = [...identityRows, ...characterizationRows.filter(row => !/^(?:estabelecimento de ensino|concelho)$/iu.test(row[0]))];
+    const annexTable = '<w:tbl><w:tblPr><w:tblW w:w="8750" w:type="dxa"/><w:tblBorders>' +
+      ["top", "left", "bottom", "right", "insideH", "insideV"].map(edge => `<w:${edge} w:val="single" w:sz="4" w:color="CBD7D1"/>`).join("") +
+      '</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>' +
+      widths.map(width => `<w:gridCol w:w="${width}"/>`).join("") + '</w:tblGrid>' +
+      annexRows.map(row => '<w:tr><w:trPr><w:cantSplit/></w:trPr>' + widths.map((width, i) =>
+        `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${labels.test(row[0]) ? '<w:shd w:fill="DFEBE5"/>' : ""}</w:tcPr>` +
+        (row[i] || "").split(/<br\s*\/?>/iu).map(line => p(line).element).join("") + '</w:tc>').join("") + '</w:tr>').join("") + '</w:tbl>';
     const cleanSchool = county ? school.replace(new RegExp("[,–—-]\\s*" + county.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "iu"), "").trim() : school;
     const coverSize = cleanSchool.length > 50 ? 27 : 34;
     const main = (await zip.file("word/document.xml")!.async("string"))
@@ -220,7 +219,8 @@ export async function POST(request: Request) {
       .replace(/<w:highlight\b[^>]*\/>/gu, "")
       .replaceAll("__AEE_SCHOOL_CAPS__", () => xml(cleanSchool.toLocaleUpperCase("pt-PT")))
       .replaceAll("__AEE_COUNTY_CAPS__", () => xml(county.toLocaleUpperCase("pt-PT")))
-      .replace("<!--AEE_BODY-->", () => pages.flat().join("") + (annex.length ? p("Anexos", 1).element + annex.map(item => item.element).join("") : ""));
+      .replace("<!--AEE_BODY-->", () => pages.flat().join("") + '<w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>' +
+        p("Anexos", 1).element + p("Anexo 1 – Caracterização", 2).element + annexTable);
     zip.file("word/document.xml", main);
     zip.file("word/footer1.xml", (await zip.file("word/footer1.xml")!.async("string")).replaceAll("__AEE_SCHOOL__", () => xml(school)));
     zip.remove("aee-layout.json");

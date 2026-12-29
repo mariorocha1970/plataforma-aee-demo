@@ -5,13 +5,14 @@ import { normalizeAcronyms } from "./text-normalization";
 import { reportEvidencePacket } from "./report-evidence-packet";
 import { normalizeReportTypography, reviewReport, reportStructureIssues } from "./report-review";
 import { ReportFieldEditor } from "./report-field-editor";
+import { domainAlignment, readAlignment, type Alignment } from "./report-domain-alignment";
 import { DraftAuditPanel } from "./draft-audit-panel";
 import { preserveProtectedReportFields, protectedReportFields, readFieldRevisions, reportField, type FieldRevisions } from "./report-field-revision";
 import { extractHomologatedFields, type HomologatedReport } from "./homologated-report";
 import { SchoolPicker, homologatedSchoolMatch, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.29-v40.23";
+const APP_BUILD = "2026.12.29-v40.24";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -2188,6 +2189,9 @@ export default function Home() {
     setChangesPending(false);
   }
   const [fieldRevisions, setFieldRevisions] = useState<FieldRevisions>({});
+  const [alignment, setAlignment] = useState<Alignment>({});
+  const [alignmentDomain, setAlignmentDomain] = useState("");
+  const [alignmentLinks, setAlignmentLinks] = useState<string[]>([]);
   const [includeAcceptedAiFields, setIncludeAcceptedAiFields] = useState(false);
   const [exportMetadata, setExportMetadata] = useState<Record<string, string>>({});
   const [metadataSchool, setMetadataSchool] = useState("");
@@ -2294,12 +2298,14 @@ export default function Home() {
         if (generatedContentIsCurrent) {
           if (typeof data.report === "string") setReport(data.report);
           setFieldRevisions(readFieldRevisions(data.fieldRevisions));
+          setAlignment(readAlignment(data.reportAlignment));
           if (data.narratives && typeof data.narratives === "object") setNarratives(data.narratives);
           if (data.triangulationRevisions && typeof data.triangulationRevisions === "object") setTriangulationRevisions(data.triangulationRevisions);
           if (Array.isArray(data.conclusions)) setConclusions(data.conclusions);
         } else {
           setReport("");
           setFieldRevisions({});
+          setAlignment({});
           setNarratives({});
           setTriangulationRevisions({});
           setConclusions([]);
@@ -2379,7 +2385,7 @@ export default function Home() {
   const validatedEvidenceCount = evidence.filter((record) => record.validated).length;
   const triangulationBatchCount = Math.max(1, Math.ceil(validatedEvidenceCount / 180));
 
-  const overviewSnapshot = () => ({ analysisEngineVersion: ANALYSIS_ENGINE_VERSION, overviewSchoolCode, schoolName, evidence, documentCandidates, statisticalRecords, statisticalTreatments, questionnaireComments, questionnaireReport, interviews, interviewCandidates, interviewQuestionDrafts, files, fileAnalysis, narratives, triangulationRevisions, report, fieldRevisions: report ? fieldRevisions : {}, conclusions, indicatorApplicability, lastUpdated, privacyReviews, privacyConfirmed, preparedDocuments, interviewText, changesPending });
+  const overviewSnapshot = () => ({ analysisEngineVersion: ANALYSIS_ENGINE_VERSION, overviewSchoolCode, schoolName, evidence, documentCandidates, statisticalRecords, statisticalTreatments, questionnaireComments, questionnaireReport, interviews, interviewCandidates, interviewQuestionDrafts, files, fileAnalysis, narratives, triangulationRevisions, report, fieldRevisions: report ? fieldRevisions : {}, reportAlignment: report ? alignment : {}, conclusions, indicatorApplicability, lastUpdated, privacyReviews, privacyConfirmed, preparedDocuments, interviewText, changesPending });
   const legacyReportSnapshot = () => {
     if (simplifiedSchoolCode) {
       const old = JSON.parse(localStorage.getItem(MAIN_STORAGE_KEY) || "{}");
@@ -2399,7 +2405,7 @@ export default function Home() {
       .catch(() => setBackupStatus("Não foi possível guardar o relatório por escola. Use «Guardar esta escola» para tentar novamente."));
     // Gravar quando o relatório muda, sem gravar a cada alteração noutros campos.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageHydrated, overviewSchoolCode, report, fieldRevisions]);
+  }, [storageHydrated, overviewSchoolCode, report, fieldRevisions, alignment]);
   useEffect(() => {
     if (!storageHydrated || !simplifiedSchoolCode || (!simplifiedReports.alunos && !simplifiedReports.familias)) return;
     void writeSchoolWorkspace("simplified", simplifiedSchoolCode, simplifiedSnapshot())
@@ -2428,6 +2434,9 @@ export default function Home() {
     setPreparedDocuments(data.preparedDocuments ?? []);
     setReport(data.report ?? "");
     setFieldRevisions(readFieldRevisions(data.fieldRevisions));
+    setAlignment(readAlignment(data.reportAlignment));
+    setAlignmentDomain("");
+    setAlignmentLinks([]);
     setNarratives(data.narratives ?? {});
     setTriangulationRevisions(data.triangulationRevisions ?? {});
     setConclusions(data.conclusions ?? []);
@@ -2627,6 +2636,9 @@ export default function Home() {
       setTriangulationRevisions(generatedContentIsCurrent && data.triangulationRevisions && typeof data.triangulationRevisions === "object" ? data.triangulationRevisions : {});
       setReport(generatedContentIsCurrent && typeof data.report === "string" ? data.report : "");
       setFieldRevisions(generatedContentIsCurrent ? readFieldRevisions(data.fieldRevisions) : {});
+      setAlignment(generatedContentIsCurrent ? readAlignment(data.reportAlignment) : {});
+      setAlignmentDomain("");
+      setAlignmentLinks([]);
       setConclusions(generatedContentIsCurrent && Array.isArray(data.conclusions) ? data.conclusions : []);
       setIndicatorApplicability(data.indicatorApplicability && typeof data.indicatorApplicability === "object" ? data.indicatorApplicability : {});
       setLastUpdated(typeof data.lastUpdated === "string" ? data.lastUpdated : "");
@@ -2766,6 +2778,9 @@ export default function Home() {
     setPrivacyConfirmed([]);
     setPreparedDocuments([]);
     setReport(emptyProcess.report);
+    setAlignment({});
+    setAlignmentDomain("");
+    setAlignmentLinks([]);
     setFieldRevisions({});
     setNarratives(emptyProcess.narratives);
     setTriangulationRevisions(emptyProcess.triangulationRevisions);
@@ -3651,7 +3666,14 @@ export default function Home() {
     setNarratives(completedNarratives);
     const localReport = buildReport(evidence, completedNarratives, indicatorApplicability);
     const academicSection = structuredAcademicNarrative(comparisons, completedNarratives["res-acad"] || "");
-    const text = normalizeAcronyms(replaceAcademicSectionInReport(localReport, academicSection));
+    let text: string;
+    try {
+      text = preserveProtectedReportFields(normalizeAcronyms(replaceAcademicSectionInReport(localReport, academicSection)),
+        protectedReportFields(report, fieldRevisions, false));
+    } catch (error) {
+      setExportStatus(error instanceof Error ? error.message : "Não foi possível preservar os campos revistos.");
+      return;
+    }
     setReport(text);
     recordReportCoverage(text, completedNarratives, [], null);
     setExportStatus(academicOutdated || academicComparisonsMissing
@@ -4180,6 +4202,15 @@ export default function Home() {
     openExportCenter(content, "relatorio-tratamento-estatistico-aee", "docx", setStatisticalStatus);
   }
 
+  const domainChecks = domainOrder.map((domain, index) => {
+    const key = `5.${index + 1}`;
+    const domainFields = fields.filter(field => field.domain === domain);
+    const conclusion = conclusions.find(item => item.domain === domain);
+    return { key, domain, domainFields, conclusion, ...domainAlignment(report, domainFields, conclusion, alignment[key]) };
+  });
+  const pendingAlignment = domainChecks.filter(item => item.status !== "Confirmado");
+  const activeAlignment = domainChecks.find(item => item.key === alignmentDomain);
+
   async function downloadReport() {
     if (homologated) {
       const url = URL.createObjectURL(homologated.file);
@@ -4189,6 +4220,10 @@ export default function Home() {
       return;
     }
     if (!report) return;
+    if (pendingAlignment.length) {
+      setExportStatus(`Confirma primeiro a coerência com o menu 09: ${pendingAlignment.map(item => item.domain).join("; ")}.`);
+      return;
+    }
     if (!overviewSchoolCode || !overviewSchool) {
       setExportStatus("Na Visão Geral, associe o trabalho à escola correta antes de exportar o relatório IGEC.");
       return;
@@ -5293,6 +5328,49 @@ export default function Home() {
           {exportStatus && <div className="export-status" role="status">{exportStatus}</div>}
           {upload}
           <fieldset disabled={!storageHydrated || reportLocked} style={{ border: 0, padding: 0, minWidth: 0 }}>
+          {report.trim() && <section className="narrative-guidance" aria-label="Coerência com o menu 09">
+            <h3>Coerência entre o relatório e as conclusões</h3>
+            <p>{pendingAlignment.length ? "Antes de descarregar o Word, confirma os domínios pendentes. Os domínios já confirmados não precisam de nova revisão se o texto e as conclusões não mudaram." : "A equipa confirmou os quatro domínios para esta versão da minuta e das conclusões."}</p>
+            <ul>{domainChecks.map(item => <li key={item.key}>
+              <strong>{item.domain}</strong> — {item.status}{" "}
+              <button type="button" className="button secondary" disabled={aiReportWriting} onClick={() => {
+                setAlignmentDomain(item.key);
+                setAlignmentLinks(item.status === "Confirmado" ? alignment[item.key]?.links ?? [] : []);
+              }}>{item.status === "Confirmado" ? "Consultar revisão" : "Rever este domínio"}</button>
+            </li>)}</ul>
+            {activeAlignment && <div key={activeAlignment.key}>
+              <h4>{activeAlignment.domain}</h4>
+              <p>Menção no menu 09: <strong>{activeAlignment.conclusion?.rating || "Por definir"}</strong>. {activeAlignment.conclusion?.rationale}</p>
+              {activeAlignment.items.length ? <ol>{activeAlignment.items.map((item, index) => <li key={index}>
+                <label>{item.label}: {item.text}{" "}
+                  <select value={alignmentLinks[index] ?? ""} onChange={event => {
+                    const selected = event.target.value;
+                    setAlignmentLinks(current => Object.assign([...current], { [index]: selected }));
+                  }}>
+                    <option value="">Indica o campo que sustenta o enunciado</option>
+                    {activeAlignment.domainFields.map(field => <option key={field.section} value={field.section}>{field.section} · {field.name}</option>)}
+                  </select>
+                </label>
+                {alignmentLinks[index] && <details><summary>Conferir narrativa associada</summary>
+                  <p style={{ whiteSpace: "pre-wrap" }}>{activeAlignment.sections.find(field => field.section === alignmentLinks[index])?.text}</p>
+                </details>}
+              </li>)}</ol> : <p>Não há pontos fortes ou áreas de melhoria registados para este domínio no menu 09.</p>}
+              <p>O enunciado pode estar expresso por outras palavras, desde que o juízo e o seu fundamento sejam reconhecíveis no texto. Se não houver suporte, revê a narrativa ou corrige a conclusão no menu 09.</p>
+              <button type="button" className="button primary" disabled={aiReportWriting || !activeAlignment.complete ||
+                !activeAlignment.items.every((_, index) => activeAlignment.sections.some(field => field.section === alignmentLinks[index]))}
+                onClick={() => {
+                  setAlignment(current => ({ ...current, [activeAlignment.key]: {
+                    conclusions: activeAlignment.conclusions, narrative: activeAlignment.narrative,
+                    links: activeAlignment.items.map((_, index) => alignmentLinks[index]),
+                  } }));
+                  setChangesPending(true);
+                  setExportStatus("");
+                  setAlignmentDomain("");
+                  setAlignmentLinks([]);
+                }}>Confirmar coerência deste domínio</button>
+              <button type="button" className="button secondary" onClick={() => setAlignmentDomain("")}>Fechar revisão do domínio</button>
+            </div>}
+          </section>}
           {report.trim() && Object.keys(fieldRevisions).length > 0 && <div className="narrative-guidance">
             <label><input type="checkbox" checked={includeAcceptedAiFields} disabled={aiReportWriting}
               onChange={event => setIncludeAcceptedAiFields(event.target.checked)} /> Incluir os campos com revisão aceite no próximo aprimoramento com IA</label>
@@ -5313,7 +5391,7 @@ export default function Home() {
             </select></label>
             {reportMetadata.intercalaryReason && <label>Proposta · indique os domínios em causa, sem data para a avaliação<textarea rows={2} value={reportMetadata.intercalary || ""} onChange={event => updateReportMetadata("intercalary", event.target.value)}/></label>}
           </details>
-          {report.trim() && <ReportFieldEditor key={overviewSchoolCode || schoolName} report={report} fields={fields} history={fieldRevisions}
+          {report.trim() && <ReportFieldEditor key={`${overviewSchoolCode || schoolName}:${alignmentDomain}`} report={report} fields={activeAlignment?.domainFields ?? fields} history={fieldRevisions}
             disabled={aiReportWriting || schoolSwitching}
             onChange={(nextReport, section, revision) => {
               setReport(nextReport);

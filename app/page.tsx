@@ -12,7 +12,7 @@ import { extractHomologatedFields, type HomologatedReport } from "./homologated-
 import { SchoolPicker, homologatedSchoolMatch, readSchoolWorkspace, schoolNameMatches, writeSchoolWorkspace, type CatalogSchool } from "./school-workspaces";
 import { extractReportSchool, extractVisitedSchools, parseValidatedReportPdf, parseValidatedReportTables, SIMPLIFIED_DOMAINS, SIMPLIFIED_MOTOR_RELEASE, type ValidatedReportStructure } from "./validated-report-structure";
 
-const APP_BUILD = "2026.12.29-v40.24";
+const APP_BUILD = "2026.12.30-v40.25.1";
 const SIMPLIFIED_REPORT_VERSION = "2026.11.24-v39.4";
 const ANALYSIS_ENGINE_VERSION = 19;
 const MAIN_STORAGE_KEY = "aee-piloto-v2";
@@ -2191,7 +2191,6 @@ export default function Home() {
   const [fieldRevisions, setFieldRevisions] = useState<FieldRevisions>({});
   const [alignment, setAlignment] = useState<Alignment>({});
   const [alignmentDomain, setAlignmentDomain] = useState("");
-  const [alignmentLinks, setAlignmentLinks] = useState<string[]>([]);
   const [includeAcceptedAiFields, setIncludeAcceptedAiFields] = useState(false);
   const [exportMetadata, setExportMetadata] = useState<Record<string, string>>({});
   const [metadataSchool, setMetadataSchool] = useState("");
@@ -2238,9 +2237,11 @@ export default function Home() {
   const [storageHydrated, setStorageHydrated] = useState(false);
   const [schoolCatalog, setSchoolCatalog] = useState<CatalogSchool[]>([]);
   const [overviewSchoolCode, setOverviewSchoolCode] = useState("");
-  const aiReportContext = useRef({ overviewSchoolCode, report });
+  const aiReportContext = useRef({ overviewSchoolCode, report, conclusions });
   useEffect(() => {
-    aiReportContext.current = { overviewSchoolCode, report };
+    aiReportContext.current = { overviewSchoolCode, report, conclusions };
+  }, [overviewSchoolCode, report, conclusions]);
+  useEffect(() => {
     setIncludeAcceptedAiFields(false);
   }, [overviewSchoolCode, report]);
   const reportMetadata = metadataSchool === overviewSchoolCode ? exportMetadata : {};
@@ -2436,7 +2437,6 @@ export default function Home() {
     setFieldRevisions(readFieldRevisions(data.fieldRevisions));
     setAlignment(readAlignment(data.reportAlignment));
     setAlignmentDomain("");
-    setAlignmentLinks([]);
     setNarratives(data.narratives ?? {});
     setTriangulationRevisions(data.triangulationRevisions ?? {});
     setConclusions(data.conclusions ?? []);
@@ -2638,7 +2638,6 @@ export default function Home() {
       setFieldRevisions(generatedContentIsCurrent ? readFieldRevisions(data.fieldRevisions) : {});
       setAlignment(generatedContentIsCurrent ? readAlignment(data.reportAlignment) : {});
       setAlignmentDomain("");
-      setAlignmentLinks([]);
       setConclusions(generatedContentIsCurrent && Array.isArray(data.conclusions) ? data.conclusions : []);
       setIndicatorApplicability(data.indicatorApplicability && typeof data.indicatorApplicability === "object" ? data.indicatorApplicability : {});
       setLastUpdated(typeof data.lastUpdated === "string" ? data.lastUpdated : "");
@@ -2780,7 +2779,6 @@ export default function Home() {
     setReport(emptyProcess.report);
     setAlignment({});
     setAlignmentDomain("");
-    setAlignmentLinks([]);
     setFieldRevisions({});
     setNarratives(emptyProcess.narratives);
     setTriangulationRevisions(emptyProcess.triangulationRevisions);
@@ -4053,8 +4051,8 @@ export default function Home() {
     } finally { setTeamBriefBusy(false); }
   }
 
-  async function improveReportWithAi() {
-    if (reportLocked) return;
+  async function improveReportWithAi(onlyPending = false) {
+    if (reportLocked || aiReportWriting || aiConclusionsWriting) return;
     if (!overviewSchoolCode || !overviewSchool) {
       setExportStatus("Na Visão Geral, selecione a escola e associe primeiro o processo ativo ao código correto.");
       return;
@@ -4062,7 +4060,15 @@ export default function Home() {
     if (!checkReportTriangulation()) return;
     let protectedFields: Record<string, string>;
     try {
-      protectedFields = protectedReportFields(report, fieldRevisions, includeAcceptedAiFields);
+      protectedFields = protectedReportFields(report, fieldRevisions, !onlyPending && includeAcceptedAiFields);
+      if (onlyPending) {
+        const pending = new Set(pendingAlignment.map(item => item.domain));
+        for (const field of fields.filter(field => !pending.has(field.domain))) {
+          const current = reportField(report, field.section);
+          if (!current?.text) throw new Error(`${field.section}: não foi possível preservar o campo já confirmado.`);
+          protectedFields[field.section] = current.text;
+        }
+      }
     } catch (error) {
       setExportStatus(error instanceof Error ? error.message : "Não foi possível verificar os campos protegidos.");
       return;
@@ -4165,8 +4171,8 @@ export default function Home() {
       if (!improved) throw new Error("A IA não devolveu um relatório utilizável.");
       const problems = reportStructureIssues(improved);
       if (problems.length) throw new Error(problems.join(" "));
-      if (aiReportContext.current.overviewSchoolCode !== overviewSchoolCode || aiReportContext.current.report !== report) {
-        setExportStatus("A escola ou a minuta mudou durante o aprimoramento. A resposta não foi aplicada.");
+      if (aiReportContext.current.overviewSchoolCode !== overviewSchoolCode || aiReportContext.current.report !== report || aiReportContext.current.conclusions !== conclusions) {
+        setExportStatus("A escola, a minuta ou as conclusões mudaram durante o aprimoramento. A resposta não foi aplicada.");
         return;
       }
       setReport(improved);
@@ -4221,7 +4227,7 @@ export default function Home() {
     }
     if (!report) return;
     if (pendingAlignment.length) {
-      setExportStatus(`Confirma primeiro a coerência com o menu 09: ${pendingAlignment.map(item => item.domain).join("; ")}.`);
+      setExportStatus(`Confirma primeiro a coerência com o menu 08: ${pendingAlignment.map(item => item.domain).join("; ")}.`);
       return;
     }
     if (!overviewSchoolCode || !overviewSchool) {
@@ -4323,16 +4329,24 @@ export default function Home() {
     setChangesPending(true);
   }
 
-  async function improveConclusionsWithAi() {
+  async function improveConclusionsWithAi(fromReport = false) {
+    if (aiConclusionsWriting || aiReportWriting || reportLocked) return;
+    const changed = domainChecks.filter(item => item.narrativeChanged);
+    const targets = new Set((changed.length ? changed : pendingAlignment).map(item => item.domain));
+    if (fromReport && (!targets.size || !report.trim() || domainChecks.some(item => targets.has(item.domain) && !item.complete))) {
+      setConclusionsStatus("Os domínios a rever precisam de ter todos os campos preenchidos no relatório.");
+      return;
+    }
     const completedNarratives = preserveReviewedNarratives(evidence, narratives, indicatorApplicability);
     const base = conclusions.length ? conclusions : localDomainConclusions(completedNarratives, evidence);
     const payloadDomains = domainOrder.map((domain) => ({
       domain,
-      assessorRating: base.find((item) => item.domain === domain)?.ratingLocked ? base.find((item) => item.domain === domain)?.rating : null,
+      assessorRating: fromReport ? conclusions.find(item => item.domain === domain)?.rating ?? null : base.find((item) => item.domain === domain)?.ratingLocked ? base.find((item) => item.domain === domain)?.rating : null,
       fields: fields.filter((field) => field.domain === domain).map((field) => {
         const records = evidence.filter((record) => record.validated && record.fieldId === field.id);
         const narrative = completedNarratives[field.id]?.trim() || composeFieldNarrative(field, records, indicatorApplicability);
-        return { section: field.section, name: field.name, narrative: narrative.slice(0, 4_500) };
+        const reportText = fromReport && targets.has(domain) ? reportField(report, field.section)?.text : undefined;
+        return { section: field.section, name: field.name, narrative: (reportText || narrative).slice(0, 4_500) };
       }),
       evidenceProfile: fields.filter((field) => field.domain === domain).map((field) => {
         const records = evidence.filter((record) => record.validated && record.fieldId === field.id);
@@ -4378,12 +4392,14 @@ export default function Home() {
       setConclusionsStatus("Ainda não existem narrativas trianguladas suficientes para formular conclusões.");
       return;
     }
-    const conclusionsRequestBody = JSON.stringify({ schoolName, domains: payloadDomains });
+    const conclusionsRequestBody = JSON.stringify({ schoolName, domains: payloadDomains, fromReport });
     if (conclusionsRequestBody.length > 280_000) {
       setConclusionsStatus(`A revisão não foi enviada nem consumiu saldo: o pedido tem ${conclusionsRequestBody.length.toLocaleString("pt-PT")} caracteres e excede o limite preventivo. Consolide evidências repetidas antes de tentar novamente.`);
       return;
     }
-    if (!window.confirm("Esta operação utiliza IA e faz 1 chamada à API para rever os Pontos Fortes, as Áreas de Melhoria e propor as quatro menções. Pretende continuar?")) return;
+    if (!window.confirm(fromReport
+      ? `Rever as conclusões de ${[...targets].join("; ")} com base no relatório? É feita uma chamada à API; as menções e o texto do relatório ficam intactos.`
+      : "Esta operação utiliza IA e faz 1 chamada à API para rever os Pontos Fortes, as Áreas de Melhoria e propor as quatro menções. Pretende continuar?")) return;
     setAiConclusionsWriting(true);
     setConclusionsStatus("Revisão por IA em curso · 1 chamada…");
     try {
@@ -4394,22 +4410,31 @@ export default function Home() {
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || payload?.ok === false) throw new Error(payload?.error || `O servidor devolveu o estado ${response.status}.`);
-      if (!Array.isArray(payload?.conclusions) || payload.conclusions.length !== domainOrder.length) throw new Error("A IA não devolveu os quatro domínios esperados.");
-      setConclusions(payload.conclusions.map((item: DomainConclusion) => {
+      if (!Array.isArray(payload?.conclusions) || payload.conclusions.length !== domainOrder.length ||
+        !domainOrder.every(domain => payload.conclusions.some((item: DomainConclusion) => item?.domain === domain))) throw new Error("A IA não devolveu os quatro domínios esperados.");
+      if (aiReportContext.current.overviewSchoolCode !== overviewSchoolCode || aiReportContext.current.report !== report || aiReportContext.current.conclusions !== conclusions) {
+        setConclusionsStatus("O processo mudou durante a revisão. A resposta não foi aplicada.");
+        return;
+      }
+      setConclusions((payload.conclusions as DomainConclusion[]).map((item): DomainConclusion | undefined => {
         const previous = base.find((candidate) => candidate.domain === item.domain);
+        if (fromReport && !targets.has(item.domain)) return conclusions.find(candidate => candidate.domain === item.domain);
         const evidenceSupport = item.evidenceSupport && item.evidenceSupport !== "Por validar" ? item.evidenceSupport : "Parcialmente sustentada";
         const supportWarning = item.evidenceSupport && item.evidenceSupport !== "Por validar"
           ? String(item.supportWarning || "")
           : "A revisão foi concluída, mas a resposta não classificou explicitamente toda a sustentação probatória; confirme a fundamentação apresentada.";
+        if (fromReport) {
+          const registered = conclusions.find(candidate => candidate.domain === item.domain);
+          return { ...item, rating: registered?.rating ?? "Por definir", ratingLocked: registered?.ratingLocked, evidenceSupport, supportWarning };
+        }
         return previous?.ratingLocked
           ? { ...item, rating: previous.rating, ratingLocked: true, evidenceSupport, supportWarning }
           : { ...item, evidenceSupport, supportWarning };
-      }));
+      }).filter((item): item is NonNullable<typeof item> => Boolean(item)));
       setChangesPending(true);
       setBackupStatus("");
       setConclusionsStatus("Proposta revista numa única chamada. Confirme a consistência com o relatório antes de validar.");
     } catch (error) {
-      setConclusions(base);
       setConclusionsStatus(`${error instanceof Error ? error.message : "Não foi possível rever as conclusões."} A proposta existente foi preservada e não houve repetição automática paga.`);
     } finally {
       setAiConclusionsWriting(false);
@@ -4799,8 +4824,8 @@ export default function Home() {
     { id: "evidencias", label: "Evidências", step: "05" },
     { id: "entrevistas", label: "Entrevistas", step: "06" },
     { id: "triangulacao", label: "Triangulação", step: "07" },
-    { id: "relatorio", label: "Relatório", step: "08" },
-    { id: "conclusoes", label: "Pontos fortes e melhoria", step: "09" },
+    { id: "conclusoes", label: "Pontos fortes e melhoria", step: "08" },
+    { id: "relatorio", label: "Relatório", step: "09" },
     { id: "simplificados", label: "Relatórios simplificados", step: "10" },
     { id: "revisao", label: "Revisão de relatórios", step: "11" },
   ];
@@ -5317,7 +5342,7 @@ export default function Home() {
           </section>;
           const review = report ? reviewReport(report, fields.map(({ section, domain, id }) => ({ section, domain, fieldId: id })), evidence, conclusions) : null;
           return <section className="view">
-          <div className="page-heading"><div><p className="eyebrow">Agente 7 · Redação avaliativa</p><h2>Projeto de relatório AEE</h2><p>Escola da Visão Geral: <strong>{overviewSchool?.name || "por associar"}</strong>. Reveja as menções e os juízos antes de exportar. O aprimoramento por IA é opcional.</p></div><div className="action-row"><button className="button secondary" disabled={aiReportWriting} onClick={generateReport}>Gerar minuta local · sem API</button><button className="button primary" disabled={aiReportWriting} onClick={improveReportWithAi}>{aiReportWriting ? "A processar…" : "Aprimorar com IA · 1 chamada"}</button><button className="button secondary" disabled={!report || aiReportWriting} onClick={downloadReport}>Descarregar Word · modelo IGEC</button><button className="button secondary" disabled={!report} onClick={downloadReportText}>Guardar texto (.txt)</button></div></div>
+          <div className="page-heading"><div><p className="eyebrow">Agente 7 · Redação avaliativa</p><h2>Projeto de relatório AEE</h2><p>Escola da Visão Geral: <strong>{overviewSchool?.name || "por associar"}</strong>. Reveja as menções e os juízos antes de exportar. O aprimoramento por IA é opcional.</p></div><div className="action-row"><button className="button secondary" disabled={aiReportWriting} onClick={generateReport}>Gerar minuta local · sem API</button><button className="button primary" disabled={aiReportWriting} onClick={() => improveReportWithAi()}>{aiReportWriting ? "A processar…" : "Aprimorar com IA · 1 chamada"}</button><button className="button secondary" disabled={!report || aiReportWriting} onClick={downloadReport}>Descarregar Word · modelo IGEC</button><button className="button secondary" disabled={!report} onClick={downloadReportText}>Guardar texto (.txt)</button></div></div>
           <div className="source-note" aria-live="polite">
             <strong>Cobertura probatória do relatório</strong>
             <p>Matriz: {evidence.length} registos disponíveis · {validatedReportRecords.length} validados com campo de análise · {validatedReportRecords.filter(item => hasCurrentTriangulation(item.fieldId)).length} abrangidos pela triangulação atual.</p>
@@ -5328,47 +5353,27 @@ export default function Home() {
           {exportStatus && <div className="export-status" role="status">{exportStatus}</div>}
           {upload}
           <fieldset disabled={!storageHydrated || reportLocked} style={{ border: 0, padding: 0, minWidth: 0 }}>
-          {report.trim() && <section className="narrative-guidance" aria-label="Coerência com o menu 09">
+          {report.trim() && <section className="narrative-guidance" aria-label="Coerência com as conclusões">
             <h3>Coerência entre o relatório e as conclusões</h3>
-            <p>{pendingAlignment.length ? "Antes de descarregar o Word, confirma os domínios pendentes. Os domínios já confirmados não precisam de nova revisão se o texto e as conclusões não mudaram." : "A equipa confirmou os quatro domínios para esta versão da minuta e das conclusões."}</p>
+            <p>{pendingAlignment.length ? "A plataforma detetou domínios por confirmar. Revê apenas os que mudaram e confirma em conjunto antes de exportar." : "O relatório e as conclusões correspondem à versão confirmada pela equipa."}</p>
             <ul>{domainChecks.map(item => <li key={item.key}>
-              <strong>{item.domain}</strong> — {item.status}{" "}
-              <button type="button" className="button secondary" disabled={aiReportWriting} onClick={() => {
-                setAlignmentDomain(item.key);
-                setAlignmentLinks(item.status === "Confirmado" ? alignment[item.key]?.links ?? [] : []);
-              }}>{item.status === "Confirmado" ? "Consultar revisão" : "Rever este domínio"}</button>
+              <strong>{item.domain}</strong> — {item.status}{item.conclusionsChanged && item.narrativeChanged ? " e relatório alterado" : ""}{" "}
+              <button type="button" className="button secondary" onClick={() => setAlignmentDomain(alignmentDomain === item.key ? "" : item.key)}>Conferir domínio</button>
+              {alignmentDomain === item.key && <>
+                <p>Menção: <strong>{item.conclusion?.rating || "Por definir"}</strong>. {item.conclusion?.rationale}</p>
+                <ul>{item.items.map((entry, index) => <li key={index}>{entry.label}: {entry.text}</li>)}</ul>
+                {item.sections.map(field => <details key={field.section}><summary>{field.section} · Ver narrativa</summary><p style={{whiteSpace: "pre-wrap"}}>{field.text}</p></details>)}
+              </>}
             </li>)}</ul>
-            {activeAlignment && <div key={activeAlignment.key}>
-              <h4>{activeAlignment.domain}</h4>
-              <p>Menção no menu 09: <strong>{activeAlignment.conclusion?.rating || "Por definir"}</strong>. {activeAlignment.conclusion?.rationale}</p>
-              {activeAlignment.items.length ? <ol>{activeAlignment.items.map((item, index) => <li key={index}>
-                <label>{item.label}: {item.text}{" "}
-                  <select value={alignmentLinks[index] ?? ""} onChange={event => {
-                    const selected = event.target.value;
-                    setAlignmentLinks(current => Object.assign([...current], { [index]: selected }));
-                  }}>
-                    <option value="">Indica o campo que sustenta o enunciado</option>
-                    {activeAlignment.domainFields.map(field => <option key={field.section} value={field.section}>{field.section} · {field.name}</option>)}
-                  </select>
-                </label>
-                {alignmentLinks[index] && <details><summary>Conferir narrativa associada</summary>
-                  <p style={{ whiteSpace: "pre-wrap" }}>{activeAlignment.sections.find(field => field.section === alignmentLinks[index])?.text}</p>
-                </details>}
-              </li>)}</ol> : <p>Não há pontos fortes ou áreas de melhoria registados para este domínio no menu 09.</p>}
-              <p>O enunciado pode estar expresso por outras palavras, desde que o juízo e o seu fundamento sejam reconhecíveis no texto. Se não houver suporte, revê a narrativa ou corrige a conclusão no menu 09.</p>
-              <button type="button" className="button primary" disabled={aiReportWriting || !activeAlignment.complete ||
-                !activeAlignment.items.every((_, index) => activeAlignment.sections.some(field => field.section === alignmentLinks[index]))}
-                onClick={() => {
-                  setAlignment(current => ({ ...current, [activeAlignment.key]: {
-                    conclusions: activeAlignment.conclusions, narrative: activeAlignment.narrative,
-                    links: activeAlignment.items.map((_, index) => alignmentLinks[index]),
-                  } }));
-                  setChangesPending(true);
-                  setExportStatus("");
-                  setAlignmentDomain("");
-                  setAlignmentLinks([]);
-                }}>Confirmar coerência deste domínio</button>
-              <button type="button" className="button secondary" onClick={() => setAlignmentDomain("")}>Fechar revisão do domínio</button>
+            {pendingAlignment.length > 0 && <div className="action-row">
+              <button type="button" className="button secondary" disabled={aiReportWriting || aiConclusionsWriting || !conclusions.length} onClick={() => improveReportWithAi(true)}>Alinhar domínios pendentes com as conclusões · 1 chamada</button>
+              <button type="button" className="button secondary" onClick={() => setView("conclusoes")}>Rever conclusões a partir do relatório</button>
+              <button type="button" className="button primary" disabled={aiReportWriting || aiConclusionsWriting || !domainChecks.every(item => item.complete)} onClick={() => {
+                if (!window.confirm("Confirma que as narrativas sustentam os pontos fortes, as áreas de melhoria e as menções dos domínios pendentes?")) return;
+                setAlignment(Object.fromEntries(domainChecks.map(item => [item.key, { conclusions: item.conclusions, narrative: item.narrative }])));
+                setChangesPending(true);
+                setExportStatus("");
+              }}>Confirmar coerência dos domínios pendentes</button>
             </div>}
           </section>}
           {report.trim() && Object.keys(fieldRevisions).length > 0 && <div className="narrative-guidance">
@@ -5492,7 +5497,14 @@ export default function Home() {
         })()}
 
         {view === "conclusoes" && <section className="view">
-          <div className="page-heading"><div><p className="eyebrow">Agente 8 · Síntese conclusiva</p><h2>Classificações, Pontos Fortes e Áreas de Melhoria</h2><p>As propostas partem das narrativas trianguladas e devem ser consistentes com o relatório. A decisão final pertence à equipa de avaliação.</p></div><div className="action-row"><button className="button secondary" onClick={generateConclusions}>Gerar proposta local · sem API</button><button className="button primary" disabled={aiConclusionsWriting} onClick={improveConclusionsWithAi}>{aiConclusionsWriting ? "A rever…" : "Melhorar e propor menções com IA · 1 chamada"}</button><button className="button secondary" disabled={!conclusions.length} onClick={exportConclusionsWord}>Guardar Word (.docx)</button></div></div>
+          <div className="page-heading"><div><p className="eyebrow">Agente 8 · Síntese conclusiva</p><h2>Classificações, Pontos Fortes e Áreas de Melhoria</h2><p>As propostas partem das narrativas trianguladas e devem ser consistentes com o relatório. A decisão final pertence à equipa de avaliação.</p></div><div className="action-row"><button className="button secondary" onClick={generateConclusions}>Gerar proposta local · sem API</button><button className="button primary" disabled={aiConclusionsWriting} onClick={() => improveConclusionsWithAi()}>{aiConclusionsWriting ? "A rever…" : "Melhorar e propor menções com IA · 1 chamada"}</button><button className="button secondary" disabled={!conclusions.length} onClick={exportConclusionsWord}>Guardar Word (.docx)</button></div></div>
+          {report.trim() && pendingAlignment.length > 0 && !reportLocked && <section className="narrative-guidance" aria-label="Atualização a partir do relatório">
+            <p>{domainChecks.some(item => item.narrativeChanged)
+              ? `O relatório mudou em: ${domainChecks.filter(item => item.narrativeChanged).map(item => item.domain).join("; ")}.`
+              : "A coerência com o relatório ainda não foi confirmada nos domínios pendentes."}</p>
+            <button type="button" className="button secondary" disabled={aiReportWriting || aiConclusionsWriting} onClick={() => improveConclusionsWithAi(true)}>Rever pontos fortes e áreas de melhoria a partir do relatório · 1 chamada</button>
+            <button type="button" className="button secondary" onClick={() => setView("relatorio")}>Abrir relatório e conferir coerência</button>
+          </section>}
           {conclusionsStatus && <div className="export-status" role="status">{conclusionsStatus}</div>}
           <div className="narrative-guidance"><strong>Critério de decisão</strong><span>A proposta considera o predomínio relativo de pontos fortes e áreas de melhoria, a cobertura dos campos, a generalização das práticas, a robustez das fontes e a demonstração de resultados ou impacto. Não constitui uma média matemática.</span></div>
           {!conclusions.length ? <div className="empty-analysis"><strong>Ainda não existe uma proposta conclusiva.</strong><p>Conclua e reveja as triangulações; depois gere a proposta local ou peça a revisão opcional por IA.</p></div> : <div className="triangulation-grid narrative-grid">

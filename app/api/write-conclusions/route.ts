@@ -90,6 +90,7 @@ export async function POST(request: NextRequest) {
     const domainsJson = JSON.stringify(domains);
     if (domainsJson.length > 300_000) return NextResponse.json({ ok: false, error: "O perfil probatório excede o limite seguro. Consolide as evidências excessivamente repetidas antes de repetir a síntese." }, { status: 413 });
     const prompt = `Formule a síntese conclusiva de uma Avaliação Externa das Escolas, em português europeu, relativa a ${schoolName}.
+${body?.fromReport === true ? "Revisão a partir do relatório: nos campos cujo texto foi fornecido pelo relatório, os pontos fortes e áreas de melhoria devem corresponder a juízos explícitos ou inequivocamente implícitos na narrativa. Use o perfil probatório para conferir o suporte, não para acrescentar juízos ausentes do relatório. Respeite as menções fornecidas pela equipa." : ""}
 
 DADOS POR DOMÍNIO (narrativas trianguladas e perfil probatório detalhado por campo):
 ${domainsJson}
